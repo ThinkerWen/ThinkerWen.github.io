@@ -15,7 +15,7 @@ What if JD-GUI doesn’t show you the password?
 
 ### APK下载
 
-[点击下载](http://drive.404fix.cn/f/52dqwkfXW1)
+[点击下载](https://drive.404fix.cn/s/pUNZfvvMOA)
 
 ## 题解
 

@@ -14,7 +14,7 @@ Some hashes, cats and strings generation
 
 ### APK 下载
 
-[点击下载](http://drive.404fix.cn/f/RtTYjxvwNi)
+[点击下载](https://drive.404fix.cn/s/3sh5jKpZyB)
 
 ---
 

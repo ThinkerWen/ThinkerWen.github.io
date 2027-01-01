@@ -15,7 +15,7 @@ This app holds a secret inside. May include traces of native code.
 
 ### APK 下载
 
-[点击下载](http://drive.404fix.cn/f/nznLrjsJja)
+[点击下载](https://drive.404fix.cn/s/YVo9UhSIBg)
 
 ## 题解
 

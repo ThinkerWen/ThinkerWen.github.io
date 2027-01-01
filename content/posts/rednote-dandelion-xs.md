@@ -11,8 +11,6 @@ years: ["2026"]
 
 先对要抓的接口进行抓包分析，可以看到有 4 个看起来比较关键的参数` x-b3-traceid`、`x-s`、`x-t`、`x-s-common`。我们重放请求找出关键的加密参数，发现 `x-b3-traceid` 和 `x-s-common` 对请求是否成功影响不大，只有 `x-s` 和 `x-t` 是关键参数，且要同时出现才能成功。
 
-<img src="https://drive.404fix.cn/i/bVkXJyKsMj.png" width="500" alt="Snipaste_2026-04-17_22-02-51.png" />
-
 然后我们直接打开控制台，去搜 `x-t`，找对应的加密 JS 代码。这个加密代码也是比较好找到的，很容易定位到 `x-t` 的生成方法。现在直接在关键位置打上断点，可以看到这个 `x-t` 的生成方法。给它在外部入参和内部方法上都打上断点。
 
 <img src="https://drive.404fix.cn/i/mBVgFMA4zT.png" width="300" alt="Snipaste_2026-04-17_22-16-31.png" />

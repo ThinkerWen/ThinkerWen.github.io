@@ -15,7 +15,7 @@ A secret string is hidden somewhere in this app. Find a way to extract it.
 
 ### APK 下载
 
-[点击下载](http://drive.404fix.cn/f/GHwfGwciBZ)
+[点击下载](https://drive.404fix.cn/s/vgYcscQIgd)
 
 ## 题解
 

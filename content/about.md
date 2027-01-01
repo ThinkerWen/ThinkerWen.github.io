@@ -13,7 +13,7 @@ categories: ['Me']
 - 🛰 我的微信: EurekaNomi
 - 🐱 我的GitHub: <a href="https://github.com/ThinkerWen/" >ThinkerWen</a>
 - 📸 我的Instgram: <a href="https://www.instagram.com/jason.wxw/" >Jason.wxw</a>
-- 🌈 我的Tiktok: <a href="https://www.tiktok.com/@friday.wang/" >DesignerWang</a>
+- 🌈 我的Tiktok: <a href="https://www.tiktok.com/@geekfans.org/" >DesignerWang</a>
 - 📬 我的邮箱: admin@404fix.cn
 - 🌎 我的网站：[https://www.404fix.cn](https://www.404fix.cn/)
 - ✨ 我的微信公众号: 夜寒信息

@@ -15,7 +15,7 @@ package: com.tlamb96.spetsnazmessenger
 
 ### APK 下载
 
-[点击下载](http://drive.404fix.cn/f/ARiehMr47Z)
+[点击下载](https://drive.404fix.cn/s/sDXUNFIV2Q)
 
 ## 题解
 

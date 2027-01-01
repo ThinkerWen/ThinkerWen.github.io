@@ -15,7 +15,7 @@ The crackme from hell! A secret string is hidden somewhere in this app. Find a w
 
 ### APK 下载
 
-[点击下载](http://drive.404fix.cn/f/0vSw0mRGFX)
+[点击下载](https://drive.404fix.cn/s/O7kOIY608f)
 
 ## 题解
 
