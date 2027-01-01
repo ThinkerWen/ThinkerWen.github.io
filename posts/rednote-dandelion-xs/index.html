@@ -251,7 +251,6 @@ f 就是 x-t，也就是时间戳 p 在浏览器环境下是固定的 test u 可
           <p>最近做的项目和小红书的蒲公英投放平台有关，在请求接口的时候遇到了 <code>x-s</code> 和 <code>x-t</code> 的加密，总体解决难度不大，记录一下，最后附代码。</p>
 <h3 id="一思路">一、思路</h3>
 <p>先对要抓的接口进行抓包分析，可以看到有 4 个看起来比较关键的参数<code> x-b3-traceid</code>、<code>x-s</code>、<code>x-t</code>、<code>x-s-common</code>。我们重放请求找出关键的加密参数，发现 <code>x-b3-traceid</code> 和 <code>x-s-common</code> 对请求是否成功影响不大，只有 <code>x-s</code> 和 <code>x-t</code> 是关键参数，且要同时出现才能成功。</p>
-<img src="https://drive.404fix.cn/i/bVkXJyKsMj.png" width="500" alt="Snipaste_2026-04-17_22-02-51.png" />
 <p>然后我们直接打开控制台，去搜 <code>x-t</code>，找对应的加密 JS 代码。这个加密代码也是比较好找到的，很容易定位到 <code>x-t</code> 的生成方法。现在直接在关键位置打上断点，可以看到这个 <code>x-t</code> 的生成方法。给它在外部入参和内部方法上都打上断点。</p>
 <img src="https://drive.404fix.cn/i/mBVgFMA4zT.png" width="300" alt="Snipaste_2026-04-17_22-16-31.png" />
 <p>很直观地可以看到，<code>x-t</code> 就是当前的时间戳了，那么关键点也就是在 <code>x-s</code> 上面。可以看到这个 <code>x-s</code> 的生成主要依赖两个关键方法：</p>

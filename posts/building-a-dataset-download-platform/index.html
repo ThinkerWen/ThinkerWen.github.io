@@ -1,0 +1,760 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="generator" content="Hugo 0.149.0">
+
+  <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="author" content="" />
+  <meta property="og:url" content="https://www.404fix.cn/posts/building-a-dataset-download-platform/" />
+  <link rel="canonical" href="https://www.404fix.cn/posts/building-a-dataset-download-platform/" /><link rel="apple-touch-icon" href="/assets/images/favicon.png" />
+  <link rel="icon" href="/assets/images/favicon.png" />
+  <link rel="shortcut" href="/assets/images/favicon.png" /><link
+    rel="alternate"
+    type="application/atom+xml"
+    href="https://www.404fix.cn/index.xml"
+    title="一文破晓"
+  />
+
+  <script type="application/ld+json">
+  {
+      "@context" : "http://schema.org",
+      "@type" : "BlogPosting",
+      "mainEntityOfPage": {
+           "@type": "WebPage",
+           "@id": "https:\/\/www.404fix.cn\/"
+      },
+      "articleSection" : "posts",
+      "name" : "「帮我下个数据集」这件事，后来做成了一个平台",
+      "headline" : "「帮我下个数据集」这件事，后来做成了一个平台",
+      "description" : "做算法的同学大概都遇到过这种事：训练缺数据，同事甩来一个 HuggingFace 链接，\u0026ldquo;这个数据集帮我拉一下\u0026rdquo;。然后你的一天就没了：找代理、填 token、下到一半断了、续传失败、重新排队、盘算放哪块盘、再传 OSS、跟实验室报备。第二次来的时候把命令记进备忘录，第三次开始写脚本，第四次就忍不住想：要不做成平台吧。\n这篇文章想把这个项目从五月第一行代码到现在的事情讲清楚。它不是一个一开始就规划好的平台，而是一连串\u0026quot;烦了，不想再来一次\u0026quot;的产物。我会尽量按时间顺序讲，每个阶段先说当时被什么问题卡住、怎么想的，再说最后做成了什么，以及哪些地方后来又改了主意。技术栈从头到尾都很普通，真正值得写的是那些取舍。\n先放一张它现在的样子。左边是填需求的地方，右边是任务列表，每一行能看到类型、状态、进度和起止时间。后面所有的故事，都是为了让这张页面从\u0026quot;只有我会用\u0026quot;变成\u0026quot;谁都能用\u0026quot;。\n零、开始之前已经有的东西 在讲这个项目之前，得先交代一下背景，否则后面的很多决定会显得莫名其妙。\n我们组本来就有一套下载的基础设施，是给爬虫业务用的：一台 Redis 当队列，若干台宿主机上跑着消费者进程，消费者从队列里领一条文件任务，下载到本地，再用 rclone 传到对象存储。这套东西跑得很稳，日积月累攒下了各种边角问题的处理经验，比如文件名里有特殊字符怎么办、大文件分片、断点文件放在哪里。\n另外还有几个\u0026quot;生产者\u0026quot;脚本，是组里同事早就写好的：给一个 HuggingFace 的仓库名，它会去枚举仓库里的所有文件，然后把每个文件变成一条任务推进 Redis。消费者不关心文件从哪来，它只认队列里的那条消息。\n所以\u0026quot;下载一个数据集\u0026quot;这件事，在技术上早就解决了。真正麻烦的是另一层：谁来跑这个脚本？跑之前谁去确认这个数据集该放哪个实验室的目录下？跑到一半失败了谁来重试？下载完了谁来通知提需求的人？这些事当时全靠人，而那个人很多时候就是我。我自己的目录下就躺着几个脚本，每次有人找我要数据，我就 ssh 上去手动跑一下，然后把结果贴回去。\n这个项目要解决的，其实就是把\u0026quot;我\u0026quot;从这个流程里拿掉。不是我想偷懒——好吧，就是想偷懒——而是这种活干多了真的会把人干废。\n一、五月：先给自己做一个不会忘的备忘录 第一周：一个表单页 五月十二号的第一次提交，项目还叫 crawler-dl-app，不是现在的名字。那时候的想法特别朴素：我需要一个网页，让别人自己把需求填进来，别再来找我。\n所以第一版的全部内容就是一张表单加一个列表。表单字段只有四个：任务类型（模型还是数据集）、仓库名、备注、需求人。列表把这些任务展示出来，带状态和重试次数。后端是一个 FastAPI 应用，数据存在一个 JSON 文件里，连数据库都没有。前端用 Vite 加 React，UI 组件照着 shadcn 的风格手写了几个，整个项目加起来不到两千行。\n现在回头看，这一周唯一做对的事情，是那个 JSON 文件旁边的另一组接口。当时我在用一个 AI 编程助手，某天下午我想：既然助手能调工具，为什么不让它直接帮我把下载任务提了？于是我在后端加了一整套 REST 接口——列任务、建任务、批量建、改状态、重试、删除、统计——并且用一个环境变量 API_TOKEN 做了 Bearer 鉴权。页面上没有的功能，这组接口都有。\n\u0026ldquo;给 agent 远程调用\u0026quot;这五个字，是写在第一版文件头注释里的。也就是说，这个项目从第一天起就有两个用户：打开网页的人，和一个会调 HTTP 接口的 AI 助手。后面八个月的大部分设计，都是在伺候这两个用户。\n怎么让网页去触发一次下载 有了任务记录，下一个问题是：网页上点一下\u0026quot;提交\u0026rdquo;，怎么变成宿主机上一次真实的下载？\n当时的做法现在看有点粗糙，但思路一直延续到了今天。后端有一个很小的\u0026quot;runner\u0026quot;模块，里面是一张注册表，把任务类型映射到具体的命令：\nTOOLS = { \u0026#34;hf-dataset\u0026#34;: { \u0026#34;remote_script\u0026#34;: \u0026#34;...\/hg_big_dataset_producer.py\u0026#34;, \u0026#34;args\u0026#34;: [\u0026#34;--is_dataset=1\u0026#34;, \u0026#34;--redis_db=15\u0026#34;, \u0026#34;--no_rclone\u0026#34;], \u0026#34;timeout_seconds\u0026#34;: 14400, }, ... } 调度的时候，runner 用 subprocess 把这条命令跑起来，等它结束，然后从标准输出里用正则抠出两个数字：生产者发现了多少个文件，累计入队了多少个。拿到这两个数，任务的预期文件数就有了，状态也从\u0026quot;待下载\u0026quot;翻成\u0026quot;下载中\u0026quot;。\n",
+      "inLanguage" : "en-US",
+      "author" : "",
+      "creator" : "",
+      "publisher": "",
+      "accountablePerson" : "",
+      "copyrightHolder" : "",
+      "copyrightYear" : "2026",
+      "datePublished": "2026-12-31 00:00:00 \u002b0000 UTC",
+      "dateModified" : "2026-12-31 00:00:00 \u002b0000 UTC",
+      "url" : "https:\/\/www.404fix.cn\/posts\/building-a-dataset-download-platform\/",
+      "keywords" : [  ]
+  }
+</script>
+<title>「帮我下个数据集」这件事，后来做成了一个平台</title>
+  <meta property="og:title" content="「帮我下个数据集」这件事，后来做成了一个平台" />
+  <meta property="og:type" content="article" />
+  <meta
+    property="og:description"
+    content="做算法的同学大概都遇到过这种事：训练缺数据，同事甩来一个 HuggingFace 链接，&ldquo;这个数据集帮我拉一下&rdquo;。然后你的一天就没了：找代理、填 token、下到一半断了、续传失败、重新排队、盘算放哪块盘、再传 OSS、跟实验室报备。第二次来的时候把命令记进备忘录，第三次开始写脚本，第四次就忍不住想：要不做成平台吧。
+这篇文章想把这个项目从五月第一行代码到现在的事情讲清楚。它不是一个一开始就规划好的平台，而是一连串&quot;烦了，不想再来一次&quot;的产物。我会尽量按时间顺序讲，每个阶段先说当时被什么问题卡住、怎么想的，再说最后做成了什么，以及哪些地方后来又改了主意。技术栈从头到尾都很普通，真正值得写的是那些取舍。
+先放一张它现在的样子。左边是填需求的地方，右边是任务列表，每一行能看到类型、状态、进度和起止时间。后面所有的故事，都是为了让这张页面从&quot;只有我会用&quot;变成&quot;谁都能用&quot;。
+零、开始之前已经有的东西 在讲这个项目之前，得先交代一下背景，否则后面的很多决定会显得莫名其妙。
+我们组本来就有一套下载的基础设施，是给爬虫业务用的：一台 Redis 当队列，若干台宿主机上跑着消费者进程，消费者从队列里领一条文件任务，下载到本地，再用 rclone 传到对象存储。这套东西跑得很稳，日积月累攒下了各种边角问题的处理经验，比如文件名里有特殊字符怎么办、大文件分片、断点文件放在哪里。
+另外还有几个&quot;生产者&quot;脚本，是组里同事早就写好的：给一个 HuggingFace 的仓库名，它会去枚举仓库里的所有文件，然后把每个文件变成一条任务推进 Redis。消费者不关心文件从哪来，它只认队列里的那条消息。
+所以&quot;下载一个数据集&quot;这件事，在技术上早就解决了。真正麻烦的是另一层：谁来跑这个脚本？跑之前谁去确认这个数据集该放哪个实验室的目录下？跑到一半失败了谁来重试？下载完了谁来通知提需求的人？这些事当时全靠人，而那个人很多时候就是我。我自己的目录下就躺着几个脚本，每次有人找我要数据，我就 ssh 上去手动跑一下，然后把结果贴回去。
+这个项目要解决的，其实就是把&quot;我&quot;从这个流程里拿掉。不是我想偷懒——好吧，就是想偷懒——而是这种活干多了真的会把人干废。
+一、五月：先给自己做一个不会忘的备忘录 第一周：一个表单页 五月十二号的第一次提交，项目还叫 crawler-dl-app，不是现在的名字。那时候的想法特别朴素：我需要一个网页，让别人自己把需求填进来，别再来找我。
+所以第一版的全部内容就是一张表单加一个列表。表单字段只有四个：任务类型（模型还是数据集）、仓库名、备注、需求人。列表把这些任务展示出来，带状态和重试次数。后端是一个 FastAPI 应用，数据存在一个 JSON 文件里，连数据库都没有。前端用 Vite 加 React，UI 组件照着 shadcn 的风格手写了几个，整个项目加起来不到两千行。
+现在回头看，这一周唯一做对的事情，是那个 JSON 文件旁边的另一组接口。当时我在用一个 AI 编程助手，某天下午我想：既然助手能调工具，为什么不让它直接帮我把下载任务提了？于是我在后端加了一整套 REST 接口——列任务、建任务、批量建、改状态、重试、删除、统计——并且用一个环境变量 API_TOKEN 做了 Bearer 鉴权。页面上没有的功能，这组接口都有。
+&ldquo;给 agent 远程调用&quot;这五个字，是写在第一版文件头注释里的。也就是说，这个项目从第一天起就有两个用户：打开网页的人，和一个会调 HTTP 接口的 AI 助手。后面八个月的大部分设计，都是在伺候这两个用户。
+怎么让网页去触发一次下载 有了任务记录，下一个问题是：网页上点一下&quot;提交&rdquo;，怎么变成宿主机上一次真实的下载？
+当时的做法现在看有点粗糙，但思路一直延续到了今天。后端有一个很小的&quot;runner&quot;模块，里面是一张注册表，把任务类型映射到具体的命令：
+TOOLS = { &#34;hf-dataset&#34;: { &#34;remote_script&#34;: &#34;.../hg_big_dataset_producer.py&#34;, &#34;args&#34;: [&#34;--is_dataset=1&#34;, &#34;--redis_db=15&#34;, &#34;--no_rclone&#34;], &#34;timeout_seconds&#34;: 14400, }, ... } 调度的时候，runner 用 subprocess 把这条命令跑起来，等它结束，然后从标准输出里用正则抠出两个数字：生产者发现了多少个文件，累计入队了多少个。拿到这两个数，任务的预期文件数就有了，状态也从&quot;待下载&quot;翻成&quot;下载中&quot;。
+"
+  />
+  <meta
+    name="description"
+    content="做算法的同学大概都遇到过这种事：训练缺数据，同事甩来一个 HuggingFace 链接，&ldquo;这个数据集帮我拉一下&rdquo;。然后你的一天就没了：找代理、填 token、下到一半断了、续传失败、重新排队、盘算放哪块盘、再传 OSS、跟实验室报备。第二次来的时候把命令记进备忘录，第三次开始写脚本，第四次就忍不住想：要不做成平台吧。
+这篇文章想把这个项目从五月第一行代码到现在的事情讲清楚。它不是一个一开始就规划好的平台，而是一连串&quot;烦了，不想再来一次&quot;的产物。我会尽量按时间顺序讲，每个阶段先说当时被什么问题卡住、怎么想的，再说最后做成了什么，以及哪些地方后来又改了主意。技术栈从头到尾都很普通，真正值得写的是那些取舍。
+先放一张它现在的样子。左边是填需求的地方，右边是任务列表，每一行能看到类型、状态、进度和起止时间。后面所有的故事，都是为了让这张页面从&quot;只有我会用&quot;变成&quot;谁都能用&quot;。
+零、开始之前已经有的东西 在讲这个项目之前，得先交代一下背景，否则后面的很多决定会显得莫名其妙。
+我们组本来就有一套下载的基础设施，是给爬虫业务用的：一台 Redis 当队列，若干台宿主机上跑着消费者进程，消费者从队列里领一条文件任务，下载到本地，再用 rclone 传到对象存储。这套东西跑得很稳，日积月累攒下了各种边角问题的处理经验，比如文件名里有特殊字符怎么办、大文件分片、断点文件放在哪里。
+另外还有几个&quot;生产者&quot;脚本，是组里同事早就写好的：给一个 HuggingFace 的仓库名，它会去枚举仓库里的所有文件，然后把每个文件变成一条任务推进 Redis。消费者不关心文件从哪来，它只认队列里的那条消息。
+所以&quot;下载一个数据集&quot;这件事，在技术上早就解决了。真正麻烦的是另一层：谁来跑这个脚本？跑之前谁去确认这个数据集该放哪个实验室的目录下？跑到一半失败了谁来重试？下载完了谁来通知提需求的人？这些事当时全靠人，而那个人很多时候就是我。我自己的目录下就躺着几个脚本，每次有人找我要数据，我就 ssh 上去手动跑一下，然后把结果贴回去。
+这个项目要解决的，其实就是把&quot;我&quot;从这个流程里拿掉。不是我想偷懒——好吧，就是想偷懒——而是这种活干多了真的会把人干废。
+一、五月：先给自己做一个不会忘的备忘录 第一周：一个表单页 五月十二号的第一次提交，项目还叫 crawler-dl-app，不是现在的名字。那时候的想法特别朴素：我需要一个网页，让别人自己把需求填进来，别再来找我。
+所以第一版的全部内容就是一张表单加一个列表。表单字段只有四个：任务类型（模型还是数据集）、仓库名、备注、需求人。列表把这些任务展示出来，带状态和重试次数。后端是一个 FastAPI 应用，数据存在一个 JSON 文件里，连数据库都没有。前端用 Vite 加 React，UI 组件照着 shadcn 的风格手写了几个，整个项目加起来不到两千行。
+现在回头看，这一周唯一做对的事情，是那个 JSON 文件旁边的另一组接口。当时我在用一个 AI 编程助手，某天下午我想：既然助手能调工具，为什么不让它直接帮我把下载任务提了？于是我在后端加了一整套 REST 接口——列任务、建任务、批量建、改状态、重试、删除、统计——并且用一个环境变量 API_TOKEN 做了 Bearer 鉴权。页面上没有的功能，这组接口都有。
+&ldquo;给 agent 远程调用&quot;这五个字，是写在第一版文件头注释里的。也就是说，这个项目从第一天起就有两个用户：打开网页的人，和一个会调 HTTP 接口的 AI 助手。后面八个月的大部分设计，都是在伺候这两个用户。
+怎么让网页去触发一次下载 有了任务记录，下一个问题是：网页上点一下&quot;提交&rdquo;，怎么变成宿主机上一次真实的下载？
+当时的做法现在看有点粗糙，但思路一直延续到了今天。后端有一个很小的&quot;runner&quot;模块，里面是一张注册表，把任务类型映射到具体的命令：
+TOOLS = { &#34;hf-dataset&#34;: { &#34;remote_script&#34;: &#34;.../hg_big_dataset_producer.py&#34;, &#34;args&#34;: [&#34;--is_dataset=1&#34;, &#34;--redis_db=15&#34;, &#34;--no_rclone&#34;], &#34;timeout_seconds&#34;: 14400, }, ... } 调度的时候，runner 用 subprocess 把这条命令跑起来，等它结束，然后从标准输出里用正则抠出两个数字：生产者发现了多少个文件，累计入队了多少个。拿到这两个数，任务的预期文件数就有了，状态也从&quot;待下载&quot;翻成&quot;下载中&quot;。
+"
+  />
+  <meta property="og:locale" content="en-us" /><meta property="og:image" content="/assets/images/favicon.png" />
+  
+  
+  <style>:root{--bg-color:#ffffff;--text-color:#000000;--link-color:#000000;--border-color:#482936;--secondary-text:#666666;--code-bg:#f6f8fa;--blockquote-color:#57606a;--blockquote-border:#d0d7de;--disqus-bg:white}[data-theme=dark]{--bg-color:#1a1a1a;--text-color:#e0e0e0;--link-color:#b0b0b0;--border-color:#8b5a7a;--secondary-text:#aaaaaa;--code-bg:#2d2d2d;--blockquote-color:#a0a0a0;--blockquote-border:#404040;--disqus-bg:#1a1a1a}body{font-family:bree serif,sans-serif;-webkit-font-smoothing:antialiased;margin:0 20px;background-color:var(--bg-color);color:var(--text-color)}article{max-width:800px;margin-left:auto;margin-right:auto}a{color:var(--link-color);text-decoration:none}a:hover{font-weight:600;text-decoration:underline}.post-ads{margin:50px 0}.markdown-body{font-size:18px;max-width:100%}.markdown-body a{text-decoration:underline;text-decoration-color:var(--link-color)}.markdown-body blockquote{margin:0;padding:0 1em;color:var(--blockquote-color);border-left:.25em solid var(--blockquote-border)}.markdown-body pre{padding:16px;overflow:auto;border-radius:10px;background-color:var(--code-bg)}.markdown-body code{padding:.2em .4em;font-size:85%;background-color:var(--code-bg);border-radius:6px}.markdown-body pre>code{padding:0;font-size:100%;background-color:var(--code-bg);border:0}.Chinese .markdown-body{line-height:200%}.site-date-catalog{font-size:2rem}.header-title{font-size:2rem;font-weight:700;margin-top:32px;font-family:bungee shade,sans-serif}.header-title a{text-decoration:none}.header-subtitle{color:var(--secondary-text)}.header-items{margin:10px 0}.header-item{margin:0 5px}.header-item-left{margin-left:5px;margin-right:auto}.header-line{width:100%;border-width:2px;border-color:var(--border-color);border-style:solid none none none}.lang-switch{font-weight:600}.theme-toggle{background:0 0;border:none;color:var(--link-color);cursor:pointer;font-weight:600;font-size:inherit;padding:0}.theme-toggle:hover{font-weight:800}#posts-list{min-height:600px}.posts-line{font-size:1.2rem;margin:12px 0}.posts-categories{font-size:.8rem;margin:auto;text-align:center}.posts-category{padding:3px 0;border:var(--text-color)2px solid;border-radius:5px}.site-footer{margin-top:50px}.site-footer-item{margin-right:12px}.post-header{margin-bottom:50px}.post-title{font-size:2rem;font-weight:600}.post-tags{display:inline;font-weight:600;padding:2px 5px;margin-right:6px;border:var(--text-color)2px solid;border-radius:5px}.post-date{font-weight:800;font-style:italic}.post-author{float:right;font-weight:600}.page-content{min-height:60%}.post-content{margin-bottom:50px}.post-content p{hyphens:auto;line-height:1.8;text-justify:ideographic;margin-bottom:1em}.post-content img{max-width:100%;display:block;margin-right:auto;margin-top:6px}.post-content .post-gallery{display:flex;flex-wrap:wrap;gap:6px}.post-content .post-gallery img{margin-right:auto;margin-top:auto;width:calc(50% - 3px)}.related-content{border-width:3px;border-style:solid;border-color:var(--text-color);padding:0 10px;margin-bottom:50px;margin-top:100px}.related-content li{margin:5px 0}.taxonomy-term{font-size:3rem}.gallery-img{text-align:center}.gallery-img span{text-align:center}.gallery-img-desc{font-size:.8em;font-weight:800}#disqus_thread{position:relative}#disqus_thread:after{content:"";display:block;height:55px;width:100%;position:absolute;bottom:0;background:var(--disqus-bg)}@media screen and (max-width:600px){.header-title,.header-subtitle,.header-items{}.posts-line{font-size:16px}.markdown-body{font-size:16px}.post-title{font-size:2rem}.post-content p{letter-spacing:.05em}.post-content .post-gallery img{width:100%}}@media screen and (max-width:48em){.posts-category{display:none}}</style>
+  
+  
+  <style>.container,.container-fluid{margin-right:auto;margin-left:auto}.container-fluid{padding-right:2rem;padding-left:2rem}.row{box-sizing:border-box;display:-webkit-box;display:-ms-flexbox;display:flex;-webkit-box-flex:0;-ms-flex:0 1 auto;flex:initial;-webkit-box-orient:horizontal;-webkit-box-direction:normal;-ms-flex-direction:row;flex-direction:row;-ms-flex-wrap:wrap;flex-wrap:wrap;margin-right:-.5rem;margin-left:-.5rem}.row.reverse{-webkit-box-orient:horizontal;-webkit-box-direction:reverse;-ms-flex-direction:row-reverse;flex-direction:row-reverse}.col.reverse{-webkit-box-orient:vertical;-webkit-box-direction:reverse;-ms-flex-direction:column-reverse;flex-direction:column-reverse}.col-xs,.col-xs-1,.col-xs-10,.col-xs-11,.col-xs-12,.col-xs-2,.col-xs-3,.col-xs-4,.col-xs-5,.col-xs-6,.col-xs-7,.col-xs-8,.col-xs-9,.col-xs-offset-0,.col-xs-offset-1,.col-xs-offset-10,.col-xs-offset-11,.col-xs-offset-12,.col-xs-offset-2,.col-xs-offset-3,.col-xs-offset-4,.col-xs-offset-5,.col-xs-offset-6,.col-xs-offset-7,.col-xs-offset-8,.col-xs-offset-9{box-sizing:border-box;-webkit-box-flex:0;-ms-flex:0 0 auto;flex:none;padding-right:.5rem;padding-left:.5rem}.col-xs{-webkit-box-flex:1;-ms-flex-positive:1;flex-grow:1;-ms-flex-preferred-size:0;flex-basis:0;max-width:100%}.col-xs-1{-ms-flex-preferred-size:8.33333333%;flex-basis:8.33333333%;max-width:8.33333333%}.col-xs-2{-ms-flex-preferred-size:16.66666667%;flex-basis:16.66666667%;max-width:16.66666667%}.col-xs-3{-ms-flex-preferred-size:25%;flex-basis:25%;max-width:25%}.col-xs-4{-ms-flex-preferred-size:33.33333333%;flex-basis:33.33333333%;max-width:33.33333333%}.col-xs-5{-ms-flex-preferred-size:41.66666667%;flex-basis:41.66666667%;max-width:41.66666667%}.col-xs-6{-ms-flex-preferred-size:50%;flex-basis:50%;max-width:50%}.col-xs-7{-ms-flex-preferred-size:58.33333333%;flex-basis:58.33333333%;max-width:58.33333333%}.col-xs-8{-ms-flex-preferred-size:66.66666667%;flex-basis:66.66666667%;max-width:66.66666667%}.col-xs-9{-ms-flex-preferred-size:75%;flex-basis:75%;max-width:75%}.col-xs-10{-ms-flex-preferred-size:83.33333333%;flex-basis:83.33333333%;max-width:83.33333333%}.col-xs-11{-ms-flex-preferred-size:91.66666667%;flex-basis:91.66666667%;max-width:91.66666667%}.col-xs-12{-ms-flex-preferred-size:100%;flex-basis:100%;max-width:100%}.col-xs-offset-0{margin-left:0}.col-xs-offset-1{margin-left:8.33333333%}.col-xs-offset-2{margin-left:16.66666667%}.col-xs-offset-3{margin-left:25%}.col-xs-offset-4{margin-left:33.33333333%}.col-xs-offset-5{margin-left:41.66666667%}.col-xs-offset-6{margin-left:50%}.col-xs-offset-7{margin-left:58.33333333%}.col-xs-offset-8{margin-left:66.66666667%}.col-xs-offset-9{margin-left:75%}.col-xs-offset-10{margin-left:83.33333333%}.col-xs-offset-11{margin-left:91.66666667%}.start-xs{-webkit-box-pack:start;-ms-flex-pack:start;justify-content:flex-start;text-align:start}.center-xs{-webkit-box-pack:center;-ms-flex-pack:center;justify-content:center;text-align:center}.end-xs{-webkit-box-pack:end;-ms-flex-pack:end;justify-content:flex-end;text-align:end}.top-xs{-webkit-box-align:start;-ms-flex-align:start;align-items:flex-start}.middle-xs{-webkit-box-align:center;-ms-flex-align:center;align-items:center}.bottom-xs{-webkit-box-align:end;-ms-flex-align:end;align-items:flex-end}.around-xs{-ms-flex-pack:distribute;justify-content:space-around}.between-xs{-webkit-box-pack:justify;-ms-flex-pack:justify;justify-content:space-between}.first-xs{-webkit-box-ordinal-group:0;-ms-flex-order:-1;order:-1}.last-xs{-webkit-box-ordinal-group:2;-ms-flex-order:1;order:1}@media only screen and (min-width:48em){.container{width:49rem}.col-sm,.col-sm-1,.col-sm-10,.col-sm-11,.col-sm-12,.col-sm-2,.col-sm-3,.col-sm-4,.col-sm-5,.col-sm-6,.col-sm-7,.col-sm-8,.col-sm-9,.col-sm-offset-0,.col-sm-offset-1,.col-sm-offset-10,.col-sm-offset-11,.col-sm-offset-12,.col-sm-offset-2,.col-sm-offset-3,.col-sm-offset-4,.col-sm-offset-5,.col-sm-offset-6,.col-sm-offset-7,.col-sm-offset-8,.col-sm-offset-9{box-sizing:border-box;-webkit-box-flex:0;-ms-flex:0 0 auto;flex:none;padding-right:.5rem;padding-left:.5rem}.col-sm{-webkit-box-flex:1;-ms-flex-positive:1;flex-grow:1;-ms-flex-preferred-size:0;flex-basis:0;max-width:100%}.col-sm-1{-ms-flex-preferred-size:8.33333333%;flex-basis:8.33333333%;max-width:8.33333333%}.col-sm-2{-ms-flex-preferred-size:16.66666667%;flex-basis:16.66666667%;max-width:16.66666667%}.col-sm-3{-ms-flex-preferred-size:25%;flex-basis:25%;max-width:25%}.col-sm-4{-ms-flex-preferred-size:33.33333333%;flex-basis:33.33333333%;max-width:33.33333333%}.col-sm-5{-ms-flex-preferred-size:41.66666667%;flex-basis:41.66666667%;max-width:41.66666667%}.col-sm-6{-ms-flex-preferred-size:50%;flex-basis:50%;max-width:50%}.col-sm-7{-ms-flex-preferred-size:58.33333333%;flex-basis:58.33333333%;max-width:58.33333333%}.col-sm-8{-ms-flex-preferred-size:66.66666667%;flex-basis:66.66666667%;max-width:66.66666667%}.col-sm-9{-ms-flex-preferred-size:75%;flex-basis:75%;max-width:75%}.col-sm-10{-ms-flex-preferred-size:83.33333333%;flex-basis:83.33333333%;max-width:83.33333333%}.col-sm-11{-ms-flex-preferred-size:91.66666667%;flex-basis:91.66666667%;max-width:91.66666667%}.col-sm-12{-ms-flex-preferred-size:100%;flex-basis:100%;max-width:100%}.col-sm-offset-0{margin-left:0}.col-sm-offset-1{margin-left:8.33333333%}.col-sm-offset-2{margin-left:16.66666667%}.col-sm-offset-3{margin-left:25%}.col-sm-offset-4{margin-left:33.33333333%}.col-sm-offset-5{margin-left:41.66666667%}.col-sm-offset-6{margin-left:50%}.col-sm-offset-7{margin-left:58.33333333%}.col-sm-offset-8{margin-left:66.66666667%}.col-sm-offset-9{margin-left:75%}.col-sm-offset-10{margin-left:83.33333333%}.col-sm-offset-11{margin-left:91.66666667%}.start-sm{-webkit-box-pack:start;-ms-flex-pack:start;justify-content:flex-start;text-align:start}.center-sm{-webkit-box-pack:center;-ms-flex-pack:center;justify-content:center;text-align:center}.end-sm{-webkit-box-pack:end;-ms-flex-pack:end;justify-content:flex-end;text-align:end}.top-sm{-webkit-box-align:start;-ms-flex-align:start;align-items:flex-start}.middle-sm{-webkit-box-align:center;-ms-flex-align:center;align-items:center}.bottom-sm{-webkit-box-align:end;-ms-flex-align:end;align-items:flex-end}.around-sm{-ms-flex-pack:distribute;justify-content:space-around}.between-sm{-webkit-box-pack:justify;-ms-flex-pack:justify;justify-content:space-between}.first-sm{-webkit-box-ordinal-group:0;-ms-flex-order:-1;order:-1}.last-sm{-webkit-box-ordinal-group:2;-ms-flex-order:1;order:1}}@media only screen and (min-width:64em){.container{width:65rem}.col-md,.col-md-1,.col-md-10,.col-md-11,.col-md-12,.col-md-2,.col-md-3,.col-md-4,.col-md-5,.col-md-6,.col-md-7,.col-md-8,.col-md-9,.col-md-offset-0,.col-md-offset-1,.col-md-offset-10,.col-md-offset-11,.col-md-offset-12,.col-md-offset-2,.col-md-offset-3,.col-md-offset-4,.col-md-offset-5,.col-md-offset-6,.col-md-offset-7,.col-md-offset-8,.col-md-offset-9{box-sizing:border-box;-webkit-box-flex:0;-ms-flex:0 0 auto;flex:none;padding-right:.5rem;padding-left:.5rem}.col-md{-webkit-box-flex:1;-ms-flex-positive:1;flex-grow:1;-ms-flex-preferred-size:0;flex-basis:0;max-width:100%}.col-md-1{-ms-flex-preferred-size:8.33333333%;flex-basis:8.33333333%;max-width:8.33333333%}.col-md-2{-ms-flex-preferred-size:16.66666667%;flex-basis:16.66666667%;max-width:16.66666667%}.col-md-3{-ms-flex-preferred-size:25%;flex-basis:25%;max-width:25%}.col-md-4{-ms-flex-preferred-size:33.33333333%;flex-basis:33.33333333%;max-width:33.33333333%}.col-md-5{-ms-flex-preferred-size:41.66666667%;flex-basis:41.66666667%;max-width:41.66666667%}.col-md-6{-ms-flex-preferred-size:50%;flex-basis:50%;max-width:50%}.col-md-7{-ms-flex-preferred-size:58.33333333%;flex-basis:58.33333333%;max-width:58.33333333%}.col-md-8{-ms-flex-preferred-size:66.66666667%;flex-basis:66.66666667%;max-width:66.66666667%}.col-md-9{-ms-flex-preferred-size:75%;flex-basis:75%;max-width:75%}.col-md-10{-ms-flex-preferred-size:83.33333333%;flex-basis:83.33333333%;max-width:83.33333333%}.col-md-11{-ms-flex-preferred-size:91.66666667%;flex-basis:91.66666667%;max-width:91.66666667%}.col-md-12{-ms-flex-preferred-size:100%;flex-basis:100%;max-width:100%}.col-md-offset-0{margin-left:0}.col-md-offset-1{margin-left:8.33333333%}.col-md-offset-2{margin-left:16.66666667%}.col-md-offset-3{margin-left:25%}.col-md-offset-4{margin-left:33.33333333%}.col-md-offset-5{margin-left:41.66666667%}.col-md-offset-6{margin-left:50%}.col-md-offset-7{margin-left:58.33333333%}.col-md-offset-8{margin-left:66.66666667%}.col-md-offset-9{margin-left:75%}.col-md-offset-10{margin-left:83.33333333%}.col-md-offset-11{margin-left:91.66666667%}.start-md{-webkit-box-pack:start;-ms-flex-pack:start;justify-content:flex-start;text-align:start}.center-md{-webkit-box-pack:center;-ms-flex-pack:center;justify-content:center;text-align:center}.end-md{-webkit-box-pack:end;-ms-flex-pack:end;justify-content:flex-end;text-align:end}.top-md{-webkit-box-align:start;-ms-flex-align:start;align-items:flex-start}.middle-md{-webkit-box-align:center;-ms-flex-align:center;align-items:center}.bottom-md{-webkit-box-align:end;-ms-flex-align:end;align-items:flex-end}.around-md{-ms-flex-pack:distribute;justify-content:space-around}.between-md{-webkit-box-pack:justify;-ms-flex-pack:justify;justify-content:space-between}.first-md{-webkit-box-ordinal-group:0;-ms-flex-order:-1;order:-1}.last-md{-webkit-box-ordinal-group:2;-ms-flex-order:1;order:1}}@media only screen and (min-width:75em){.container{width:76rem}.col-lg,.col-lg-1,.col-lg-10,.col-lg-11,.col-lg-12,.col-lg-2,.col-lg-3,.col-lg-4,.col-lg-5,.col-lg-6,.col-lg-7,.col-lg-8,.col-lg-9,.col-lg-offset-0,.col-lg-offset-1,.col-lg-offset-10,.col-lg-offset-11,.col-lg-offset-12,.col-lg-offset-2,.col-lg-offset-3,.col-lg-offset-4,.col-lg-offset-5,.col-lg-offset-6,.col-lg-offset-7,.col-lg-offset-8,.col-lg-offset-9{box-sizing:border-box;-webkit-box-flex:0;-ms-flex:0 0 auto;flex:none;padding-right:.5rem;padding-left:.5rem}.col-lg{-webkit-box-flex:1;-ms-flex-positive:1;flex-grow:1;-ms-flex-preferred-size:0;flex-basis:0;max-width:100%}.col-lg-1{-ms-flex-preferred-size:8.33333333%;flex-basis:8.33333333%;max-width:8.33333333%}.col-lg-2{-ms-flex-preferred-size:16.66666667%;flex-basis:16.66666667%;max-width:16.66666667%}.col-lg-3{-ms-flex-preferred-size:25%;flex-basis:25%;max-width:25%}.col-lg-4{-ms-flex-preferred-size:33.33333333%;flex-basis:33.33333333%;max-width:33.33333333%}.col-lg-5{-ms-flex-preferred-size:41.66666667%;flex-basis:41.66666667%;max-width:41.66666667%}.col-lg-6{-ms-flex-preferred-size:50%;flex-basis:50%;max-width:50%}.col-lg-7{-ms-flex-preferred-size:58.33333333%;flex-basis:58.33333333%;max-width:58.33333333%}.col-lg-8{-ms-flex-preferred-size:66.66666667%;flex-basis:66.66666667%;max-width:66.66666667%}.col-lg-9{-ms-flex-preferred-size:75%;flex-basis:75%;max-width:75%}.col-lg-10{-ms-flex-preferred-size:83.33333333%;flex-basis:83.33333333%;max-width:83.33333333%}.col-lg-11{-ms-flex-preferred-size:91.66666667%;flex-basis:91.66666667%;max-width:91.66666667%}.col-lg-12{-ms-flex-preferred-size:100%;flex-basis:100%;max-width:100%}.col-lg-offset-0{margin-left:0}.col-lg-offset-1{margin-left:8.33333333%}.col-lg-offset-2{margin-left:16.66666667%}.col-lg-offset-3{margin-left:25%}.col-lg-offset-4{margin-left:33.33333333%}.col-lg-offset-5{margin-left:41.66666667%}.col-lg-offset-6{margin-left:50%}.col-lg-offset-7{margin-left:58.33333333%}.col-lg-offset-8{margin-left:66.66666667%}.col-lg-offset-9{margin-left:75%}.col-lg-offset-10{margin-left:83.33333333%}.col-lg-offset-11{margin-left:91.66666667%}.start-lg{-webkit-box-pack:start;-ms-flex-pack:start;justify-content:flex-start;text-align:start}.center-lg{-webkit-box-pack:center;-ms-flex-pack:center;justify-content:center;text-align:center}.end-lg{-webkit-box-pack:end;-ms-flex-pack:end;justify-content:flex-end;text-align:end}.top-lg{-webkit-box-align:start;-ms-flex-align:start;align-items:flex-start}.middle-lg{-webkit-box-align:center;-ms-flex-align:center;align-items:center}.bottom-lg{-webkit-box-align:end;-ms-flex-align:end;align-items:flex-end}.around-lg{-ms-flex-pack:distribute;justify-content:space-around}.between-lg{-webkit-box-pack:justify;-ms-flex-pack:justify;justify-content:space-between}.first-lg{-webkit-box-ordinal-group:0;-ms-flex-order:-1;order:-1}.last-lg{-webkit-box-ordinal-group:2;-ms-flex-order:1;order:1}}</style>
+  
+  <link
+    rel="stylesheet"
+    href="/assets/css/code.css"
+  /> <link href="/index.xml" rel="alternate" type="application/rss+xml" title="一文破晓">
+  
+  <link rel="preconnect" href="https://fonts.gstatic.com" />
+  <link
+    href="https://fonts.googleapis.com/css?family=Bree+Serif|Bungee+Shade"
+    rel="stylesheet"
+  />
+  
+  
+
+  
+  <script data-cfasync="false">
+    (function() {
+      const themeKey = 'theme';
+      const themes = { light: 'light', dark: 'dark', system: 'system' };
+
+      function getSystemTheme() {
+        return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      }
+      function getStoredTheme() {
+        return localStorage.getItem(themeKey);
+      }
+      function getCurrentTheme() {
+        const stored = getStoredTheme();
+        if (stored && stored !== themes.system) {
+          return stored;
+        }
+        return getSystemTheme();
+      }
+      function setTheme(theme) {
+        const root = document.documentElement;
+        if (theme === themes.system) {
+          theme = getSystemTheme();
+        }
+        if (theme === themes.dark) {
+          root.setAttribute('data-theme', 'dark');
+        } else {
+          root.removeAttribute('data-theme');
+        }
+        updateToggleButton(theme);
+      }
+      function updateToggleButton(theme) {
+        const button = document.getElementById('theme-toggle');
+        if (button) {
+          button.textContent = theme === 'dark' ? '☀️' : '🌙';
+        }
+      }
+      function ensureButtonUpdated() {
+        updateToggleButton(getCurrentTheme());
+      }
+      function initTheme() {
+        const stored = getStoredTheme();
+        let theme;
+        if (stored) {
+          theme = stored === themes.system ? getSystemTheme() : stored;
+          setTheme(stored);
+        } else {
+          
+          theme = getSystemTheme();
+          setTheme(themes.system);
+        }
+      }
+      function toggleTheme() { 
+        const current = getStoredTheme() || themes.system;
+        let next;
+        if (current === themes.system) {
+          next = getSystemTheme() === 'dark' ? themes.light : themes.dark;
+        } else if (current === themes.dark) {
+          next = themes.light;
+        } else {
+          next = themes.dark;
+        }
+        localStorage.setItem(themeKey, next);
+        setTheme(next);
+      }
+
+      
+      window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function(e) {
+        const stored = getStoredTheme();
+        if (!stored || stored === themes.system) {
+          setTheme(themes.system);
+        }
+      });
+
+      
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', ensureButtonUpdated);
+      } else {
+        
+        ensureButtonUpdated();
+      }
+
+      
+      window.toggleTheme = toggleTheme;
+
+      
+      initTheme();
+    })();
+  </script>
+  
+  
+  <script async src="https://www.googletagmanager.com/gtag/js?id=UA-xxx"></script><script src="/assets/js/code.js"></script>
+</head>
+
+
+<body>
+  <article class="post " id="article">
+    <div class="row">
+      <div class="col-xs-12">
+        <div class="site-header">
+          
+<header>
+  <div class="header-title">
+    <a href="/"
+      >Wen</a
+    >
+  </div>
+  <div class="header-subtitle"></div>
+</header>
+<div class="row end-md header-items">
+  <div class="header-item-left">
+    <button id="theme-toggle" onclick="toggleTheme()" class="theme-toggle">
+      🌙
+    </button>
+  </div>
+
+  
+  <div class="header-item">
+    <a href="/travel" target="_blank">Travel</a>
+  </div>
+  
+  <div class="header-item">
+    <a href="/about" target="_blank">About</a>
+  </div>
+  
+  <div class="header-item">
+    <a href="https://github.com/ThinkerWen/" target="_blank">Github</a>
+  </div>
+  
+  <div class="header-item">
+    <a href="https://www.hive-net.cn/" target="_blank">Me</a>
+  </div>
+  
+</div>
+<div class="row">
+   
+</div>
+<div class="header-line"></div>
+
+        </div>
+        <header class="post-header">
+          <h1 class="post-title">「帮我下个数据集」这件事，后来做成了一个平台</h1>
+          
+          <div class="row post-desc">
+            <div class="col-xs-6">
+              
+              <time class="post-date" datetime="2026-12-31 00:00:00 UTC">
+                31 Dec 2026
+              </time>
+              
+            </div>
+            <div class="col-xs-6">
+              
+            </div>
+          </div>
+          
+        </header>
+
+        <div class="post-content markdown-body">
+          
+          <p>做算法的同学大概都遇到过这种事：训练缺数据，同事甩来一个 HuggingFace 链接，&ldquo;这个数据集帮我拉一下&rdquo;。然后你的一天就没了：找代理、填 token、下到一半断了、续传失败、重新排队、盘算放哪块盘、再传 OSS、跟实验室报备。第二次来的时候把命令记进备忘录，第三次开始写脚本，第四次就忍不住想：要不做成平台吧。</p>
+<p>这篇文章想把这个项目从五月第一行代码到现在的事情讲清楚。它不是一个一开始就规划好的平台，而是一连串&quot;烦了，不想再来一次&quot;的产物。我会尽量按时间顺序讲，每个阶段先说当时被什么问题卡住、怎么想的，再说最后做成了什么，以及哪些地方后来又改了主意。技术栈从头到尾都很普通，真正值得写的是那些取舍。</p>
+<p>先放一张它现在的样子。左边是填需求的地方，右边是任务列表，每一行能看到类型、状态、进度和起止时间。后面所有的故事，都是为了让这张页面从&quot;只有我会用&quot;变成&quot;谁都能用&quot;。</p>
+<p><img src="https://drive.404fix.cn/i/0Yy0BFv0CD.webp" alt=""></p>
+<h2 id="零开始之前已经有的东西">零、开始之前已经有的东西</h2>
+<p>在讲这个项目之前，得先交代一下背景，否则后面的很多决定会显得莫名其妙。</p>
+<p>我们组本来就有一套下载的基础设施，是给爬虫业务用的：一台 Redis 当队列，若干台宿主机上跑着消费者进程，消费者从队列里领一条文件任务，下载到本地，再用 rclone 传到对象存储。这套东西跑得很稳，日积月累攒下了各种边角问题的处理经验，比如文件名里有特殊字符怎么办、大文件分片、断点文件放在哪里。</p>
+<p>另外还有几个&quot;生产者&quot;脚本，是组里同事早就写好的：给一个 HuggingFace 的仓库名，它会去枚举仓库里的所有文件，然后把每个文件变成一条任务推进 Redis。消费者不关心文件从哪来，它只认队列里的那条消息。</p>
+<p>所以&quot;下载一个数据集&quot;这件事，在技术上早就解决了。真正麻烦的是另一层：谁来跑这个脚本？跑之前谁去确认这个数据集该放哪个实验室的目录下？跑到一半失败了谁来重试？下载完了谁来通知提需求的人？这些事当时全靠人，而那个人很多时候就是我。我自己的目录下就躺着几个脚本，每次有人找我要数据，我就 ssh 上去手动跑一下，然后把结果贴回去。</p>
+<p>这个项目要解决的，其实就是把&quot;我&quot;从这个流程里拿掉。不是我想偷懒——好吧，就是想偷懒——而是这种活干多了真的会把人干废。</p>
+<h2 id="一五月先给自己做一个不会忘的备忘录">一、五月：先给自己做一个不会忘的备忘录</h2>
+<h3 id="第一周一个表单页">第一周：一个表单页</h3>
+<p><img src="https://drive.404fix.cn/i/O7d5LzJyt7.webp" alt=""></p>
+<p>五月十二号的第一次提交，项目还叫 crawler-dl-app，不是现在的名字。那时候的想法特别朴素：我需要一个网页，让别人自己把需求填进来，别再来找我。</p>
+<p>所以第一版的全部内容就是一张表单加一个列表。表单字段只有四个：任务类型（模型还是数据集）、仓库名、备注、需求人。列表把这些任务展示出来，带状态和重试次数。后端是一个 FastAPI 应用，数据存在一个 JSON 文件里，连数据库都没有。前端用 Vite 加 React，UI 组件照着 shadcn 的风格手写了几个，整个项目加起来不到两千行。</p>
+<p>现在回头看，这一周唯一做对的事情，是那个 JSON 文件旁边的另一组接口。当时我在用一个 AI 编程助手，某天下午我想：既然助手能调工具，为什么不让它直接帮我把下载任务提了？于是我在后端加了一整套 REST 接口——列任务、建任务、批量建、改状态、重试、删除、统计——并且用一个环境变量 <code>API_TOKEN</code> 做了 Bearer 鉴权。页面上没有的功能，这组接口都有。</p>
+<p>&ldquo;给 agent 远程调用&quot;这五个字，是写在第一版文件头注释里的。也就是说，这个项目从第一天起就有两个用户：打开网页的人，和一个会调 HTTP 接口的 AI 助手。后面八个月的大部分设计，都是在伺候这两个用户。</p>
+<h3 id="怎么让网页去触发一次下载">怎么让网页去触发一次下载</h3>
+<p>有了任务记录，下一个问题是：网页上点一下&quot;提交&rdquo;，怎么变成宿主机上一次真实的下载？</p>
+<p>当时的做法现在看有点粗糙，但思路一直延续到了今天。后端有一个很小的&quot;runner&quot;模块，里面是一张注册表，把任务类型映射到具体的命令：</p>
+<div class="highlight"><pre tabindex="0" style="color:#4c4f69;background-color:#eff1f5;-moz-tab-size:2;-o-tab-size:2;tab-size:2;"><code class="language-python" data-lang="python"><span style="display:flex;"><span>TOOLS <span style="color:#04a5e5;font-weight:bold">=</span> {
+</span></span><span style="display:flex;"><span>    <span style="color:#40a02b">&#34;hf-dataset&#34;</span>: {
+</span></span><span style="display:flex;"><span>        <span style="color:#40a02b">&#34;remote_script&#34;</span>: <span style="color:#40a02b">&#34;.../hg_big_dataset_producer.py&#34;</span>,
+</span></span><span style="display:flex;"><span>        <span style="color:#40a02b">&#34;args&#34;</span>: [<span style="color:#40a02b">&#34;--is_dataset=1&#34;</span>, <span style="color:#40a02b">&#34;--redis_db=15&#34;</span>, <span style="color:#40a02b">&#34;--no_rclone&#34;</span>],
+</span></span><span style="display:flex;"><span>        <span style="color:#40a02b">&#34;timeout_seconds&#34;</span>: <span style="color:#fe640b">14400</span>,
+</span></span><span style="display:flex;"><span>    },
+</span></span><span style="display:flex;"><span>    <span style="color:#04a5e5;font-weight:bold">...</span>
+</span></span><span style="display:flex;"><span>}
+</span></span></code></pre></div><p>调度的时候，runner 用 <code>subprocess</code> 把这条命令跑起来，等它结束，然后从标准输出里用正则抠出两个数字：生产者发现了多少个文件，累计入队了多少个。拿到这两个数，任务的预期文件数就有了，状态也从&quot;待下载&quot;翻成&quot;下载中&quot;。</p>
+<p>是的，就是正则匹配日志。生产者脚本不是我写的，它已经跑在生产上很久了，我不想去改它的输出格式，所以选择了最不侵入的方式——读它的日志。这个决定在之后几个月里反复让我后悔又反复被证明是对的：后悔是因为日志格式稍微变一下解析就挂，被证明是对的是因为它让这个项目在最初的一周内就能跑通真实任务，而不是先花两周去重构一个别人的脚本。现在回想，&ldquo;能跑就行&quot;这四个字，是我在这个项目里说过最多的一句话。</p>
+<p>后来这个解析逻辑被慢慢替换成了结构化的输出，但&quot;不去动已有的生产者&quot;这条原则一直保留着。</p>
+<h3 id="鉴权为什么从第一天就有">鉴权为什么从第一天就有</h3>
+<p>第一版还有一个细节值得一提：所有接口默认是不鉴权的，只有设置了 <code>API_TOKEN</code> 才要求 Bearer 令牌。原因是本地开发时懒得配，但一旦部署到内网给助手调用，就必须有东西挡住随便什么人发来的请求。</p>
+<p>&ldquo;未配置时跳过鉴权&quot;这个行为一直保留到今天，前几周我在本机调试的时候还靠它绕过了登录。它是一个典型的&quot;开发便利&quot;设计，但后来也确实带来过一些需要认真对待的问题，这个放在十二月那部分再讲。</p>
+<h3 id="第二周json-撑不住了于是有了数据库">第二周：JSON 撑不住了，于是有了数据库</h3>
+<p>一个星期之后问题就来了。JSON 文件在单进程里读写还没事，但我想同时让网页和助手都能改任务，还想要按状态筛选、按需求人筛选，文件读写立刻变得别扭。更要命的是重试次数、开始时间、完成时间这些字段在不停增加，每次改结构都要迁移旧数据。</p>
+<p>五月十九号我开了 <code>feat/db</code> 分支，把存储换成了 MySQL。任务表的设计到今天都没怎么变：一个十二位的十六进制 <code>task_id</code>，类型、仓库名、状态、重试次数、最大重试次数、预期文件数、目标路径、需求实验室、需求人，加上几个时间戳。状态用整数表示，0 是待下载，1 是下载中，2 是完成，-1 是失败。这四个数字后来成了整个系统里被引用最多的常量。</p>
+<p>换数据库的过程中顺手把目录结构也整理了。原来所有代码挤在根目录，现在分成 <code>app/api</code>、<code>app/handlers</code>、<code>app/db</code>、<code>app/models</code>、<code>app/core</code>、<code>app/utils</code>，前端放到 <code>web/</code>。这次整理之后，项目名也从 crawler-dl-app 改成了 crawler-dl-agent——&ldquo;agent&quot;这个词的加入，标志着它不再只是一个填报页面。名字后来又精简成了 DL-Agent，就是现在线上页面左上角的那几个字。</p>
+<img src="https://drive.404fix.cn/i/0mWDFGztWL.webp" width="260">
+<h3 id="mcp让助手直接操作而不是让它去调我的-rest-接口">MCP：让助手直接操作，而不是让它去调我的 REST 接口</h3>
+<p>五月底发生了一件对这个项目影响很大的事：MCP 协议。</p>
+<p>在那之前，助手要用我的接口，得我先把接口文档贴给它，它再用 HTTP 请求工具去调。能用，但每次对话都要重新解释一遍哪个接口干什么、参数怎么填，而且它经常记错状态码的含义。</p>
+<p>MCP 出现之后，我可以把&quot;能力&quot;直接写成工具，每个工具带名称、参数结构和一段说明，助手自己就知道怎么用。五月二十五号前后的提交里出现了一个 <code>ai/server.py</code>，用 FastMCP 起了一个 SSE 服务，挂在 <code>/mcp/sse</code> 路径下。最初的工具只有八个：</p>
+<ul>
+<li>列出所有实验室及其对应的 OSS 目录</li>
+<li>查询任务列表，按状态、类型、仓库、需求人、实验室筛选</li>
+<li>重试一个失败的任务</li>
+<li>恢复一个数据集的失败文件</li>
+<li>更新任务字段</li>
+<li>推送一个文件到下载队列</li>
+<li>统计某个 OSS 路径下的文件数和大小</li>
+<li>列出 OSS 路径下的文件明细</li>
+</ul>
+<p>这八个工具里，有一半是网页上根本没有的能力。比如&quot;恢复一个数据集的失败文件&rdquo;，它背后是组里早就有的恢复脚本，以前只有我知道怎么跑；现在它成了一个工具，助手看到任务失败就可以自己去调。再比如&quot;推送一个文件到下载队列&rdquo;，它意味着助手可以在对话里直接帮人下一个单独的文件，不需要先创建任务。</p>
+<p>从这时起，MCP 服务和网页就成了同一套业务逻辑的两个入口，共用 <code>app/handlers</code> 里的函数。这个决定后来省了很多力气：网页上加一个功能，MCP 那边几乎不用额外写代码。</p>
+<h3 id="巡检-agent用-cron-驱动的状态机">巡检 agent：用 cron 驱动的状态机</h3>
+<p>有了任务表，有了生产者，还需要一个东西定期去看：哪些任务该启动了，哪些任务其实已经下载完了但状态还没翻。这个东西当时叫 <code>ai/agent.py</code>，五月就有了雏形，六月基本定型。</p>
+<p>它的设计很保守：不是常驻进程，而是由 cron 每分钟拉起一次，跑完就退出。每次运行做三件事——拉出所有&quot;待下载&quot;和&quot;下载中&quot;的任务；对待下载的任务先做一次 OSS 预检，如果目标目录里的文件数已经够了，直接标完成，否则调 runner 跑生产者；对下载中的任务再做一次 OSS 检查，文件数够了就标完成。</p>
+<p>它和后端之间不走数据库，而是走 HTTP 接口。也就是说，巡检 agent 在系统里的身份和 AI 助手是一样的，都是 API 的一个客户端。这样做的好处是所有状态变更都经过 API 的校验逻辑，不会出现某个进程绕过规则直接改表的情况；坏处是多了一层网络调用，后来十一月把 cron 换成常驻的 Scheduler 服务时，这层调用保留了下来，我们会在那一章看到它带来的一个有趣问题。</p>
+<p>&ldquo;文件数够了就标完成&quot;这个判据，当时觉得理所当然，后来在十二月写排障方案的时候被我认真质疑了一次。先用 OSS 上的文件数和预期数做比较，是一种很便宜的判断，但它证明不了&quot;具体的某个文件在&rdquo;。这一点先按下不表。</p>
+<img src="https://drive.404fix.cn/i/bUQwuxv0qP.webp" width="280">
+<h3 id="五月结束时的样子">五月结束时的样子</h3>
+<p>到五月底，这个项目大概是这样一张图：一个网页让人填需求；一个 MySQL 存任务；一个 MCP 服务让助手直接操作；一个 cron 脚本每分钟推动任务状态前进；最后调用组里原有的生产者脚本和消费者完成真实下载。</p>
+<p>三百多行 Python，不到十个文件。但它已经是一个闭环了——一个人在网页上填了需求，不需要我在场，数据集会自己出现在 OSS 上。接下来的三个月，都是在往这个闭环里加东西。</p>
+<div class="highlight"><pre tabindex="0" style="color:#4c4f69;background-color:#eff1f5;-moz-tab-size:2;-o-tab-size:2;tab-size:2;"><code class="language-fallback" data-lang="fallback"><span style="display:flex;"><span>flowchart LR
+</span></span><span style="display:flex;"><span>  U[需求方] --&gt;|网页表单| API[FastAPI]
+</span></span><span style="display:flex;"><span>  A[AI 助手] --&gt;|MCP 工具| API
+</span></span><span style="display:flex;"><span>  API --&gt; DB[(MySQL 任务表)]
+</span></span><span style="display:flex;"><span>  C[cron 巡检] --&gt;|HTTP| API
+</span></span><span style="display:flex;"><span>  API --&gt; R[Runner]
+</span></span><span style="display:flex;"><span>  R --&gt;|subprocess| P[生产者脚本]
+</span></span><span style="display:flex;"><span>  P --&gt;|文件任务| Q[(Redis 队列)]
+</span></span><span style="display:flex;"><span>  Q --&gt; W[宿主机消费者]
+</span></span><span style="display:flex;"><span>  W --&gt;|rclone| O[(对象存储)]
+</span></span></code></pre></div><h2 id="二六月playground把没接入的渠道交给模型">二、六月：Playground，把&quot;没接入的渠道&quot;交给模型</h2>
+<h3 id="问题生产者的速度跟不上需求">问题：生产者的速度跟不上需求</h3>
+<p>五月的那套闭环有一个前提：每种数据源都得有一个对应的生产者脚本。HuggingFace 有，ModelScope 当时还没有，GitHub 没有，某个实验室自己的下载页更没有。六月初的时候，几乎每隔几天就有人拿着一个我没见过的链接来问&quot;这个能不能下&rdquo;。</p>
+<p>给每个网站写一个生产者显然不现实，我又不是要开一家外包公司。但这些链接有一个共同点：它们都是网页，网页上有链接，链接指向文件。如果能有一个东西自动打开网页、把文件链接都找出来、再去重和检查，那就等于有了一个万能生产者。</p>
+<p>六月的 AI 助手已经能做&quot;打开网页&quot;和&quot;从文本里提取链接&quot;这种事了。于是想法变成了：把这件事交给一个带工具的模型，让它去完成从&quot;一个网址&quot;到&quot;一批可下载的文件&quot;的转换，然后交回给现有的队列。</p>
+<p>这就是 Playground。README 里对它的定位写得很直白：通过 Web 聊天界面与 AI 对话，自主下载未接入 tools 的数据集。</p>
+<img src="https://drive.404fix.cn/i/BoLfpaKx2g.webp" width="300">
+<h3 id="第一版工具链六把小刀">第一版工具链：六把小刀</h3>
+<p>还有一个小细节是关于&quot;抽检&quot;的。让模型去检查每一条链接能不能访问太慢，所以只随机抽三条。三条的结论用来决定这批文件应该在国内的机器上下载还是海外的。这是一个用很小的成本做出足够好的决定的例子，之后很多地方都用了类似的思路，比如预览只给首尾各十条。</p>
+<p>六月的 Playground 没有自己的模型客户端框架，说白了就是一个循环：把消息发给模型，模型说要调哪个工具，就调哪个，把结果塞回去，再问模型。今天管这叫 agent，当时我只知道它叫 while True。它手边的工具一共六个，每一个都很小：</p>
+<ul>
+<li><code>web_search</code>：用 DuckDuckGo 搜公开数据集的下载页面</li>
+<li><code>web_fetch</code>：抓一个网页，返回 HTML 或 Markdown</li>
+<li><code>extract_links</code>：从一段文本或 HTML 里提取文件链接</li>
+<li><code>check_reachable</code>：随机抽三条链接，看是国内能直连还是需要走海外</li>
+<li><code>batch_prepare_urls</code>：把整理好的链接暂存起来，攒够一批再一起创建任务</li>
+<li><code>create_playground_task</code>：创建一个待审核的下载任务</li>
+</ul>
+<p>这六个工具串起来，就是一个完整的工作流。用户说&quot;我想要某个数据集&quot;，模型先搜，找到页面后抓下来，从里面提取链接，抽样检查一下可达性决定该在哪边的服务器下载，然后把链接分批暂存，最后生成一个任务。</p>
+<p>为什么要暂存而不是直接创建？因为一个数据集可能有几万个文件，模型不可能一次性把它们都塞进一次工具调用里。所以设计了&quot;攒&quot;的机制：每批两百条，分多次存进 Redis，最后用同一个批次号把它们合成一个任务。这个&quot;不要让模型逐条搬运数据&quot;的原则，后来在 executor 的 manifest 设计里被更彻底地贯彻了。</p>
+<h3 id="审批模型可以准备但不能直接按下开始键">审批：模型可以准备，但不能直接按下开始键</h3>
+<p>第一版里有一个现在看非常重要的决定：<code>create_playground_task</code> 创建出来的任务不是直接入队的，而是进入一张&quot;待审批&quot;表。</p>
+<p>理由是，模型从网页上提取出来的东西可能是错的。它可能把导航栏里的链接当成下载链接，可能把一个几 TB 的压缩包当成小文件，也可能完全找错了数据集。让一个人看一眼文件列表和总大小再点确认，成本很低，但能挡住绝大多数离谱的错误。</p>
+<p>审批表里存的是链接清单、目标路径、需求人、实验室，以及一个审批状态。管理员在后台点通过，才会真正创建下载任务、进入队列。审批同步这件事后来被交给了另一个 cron 任务 <code>audit.py</code>，它每十秒跑一次，把已批准的审批变成正式任务。</p>
+<p>六月的时候我只把它当成一个保险措施。到了十一月做 MCP 权限隔离时，才发现它其实定义了一条很重要的边界：模型的产出必须经过人，才能变成会消耗资源、会写存储的操作。</p>
+<p>下面是一次真实的对话。用户丢来一个数据集主页，模型抓了页面，发现数据放在网盘里，于是把链接和提取码整理出来，并且如实说明自己拿不到直链，请用户换一种方式提供。它没有假装完成，这一点比&quot;什么都能下&quot;更重要。不过这张截图里的&quot;下不了&quot;只是当时的状态：同一天百度网盘就作为新的任务类型接了进来，现在遇到同样的页面，它会先推荐用户去任务面板填分享链接自助下载，用户坚持的话也能直接在对话里建任务。后面七月那章会讲到。</p>
+<p><img src="https://drive.404fix.cn/i/Di78gkP6J3.webp" alt=""></p>
+<h3 id="skills把怎么下从提示词里搬出来">Skills：把&quot;怎么下&quot;从提示词里搬出来</h3>
+<p>六月中旬，<code>ai/skills/</code> 目录出现了，里面有四个 Markdown 文件：<code>download_scenarios.md</code>、<code>github_download.md</code>、<code>huggingface_dataset.md</code>、<code>web_discovery.md</code>。</p>
+<p>起因是系统提示词越来越长。不同来源的数据集有不同的注意事项：GitHub 的 release 页面要从特定标签里找资源，HuggingFace 的要处理 gated 仓库，普通网页要区分导航链接和资源链接。全塞在一个提示词里，模型每次都要读一遍，又贵又容易忘。</p>
+<p>于是我把这些&quot;操作手册&quot;拆成独立的 Markdown 文件，每份文件头部写清楚它的名称、描述和触发词。运行时根据用户的消息做一次简单的匹配，只把相关的那几份加载进上下文。这其实就是后来大家常说的&quot;技能&quot;的概念，当时只是想给提示词减肥。</p>
+<p>这个机制之后一直在演化：七月加了从技能目录自动加载的 loader；十一月接入了外部 MCP 服务，让技能可以调用 Playwright 之类的工具；十二月加了&quot;技能学习&quot;，让系统从一次成功的对话里自动总结出新的候选技能，经过验证再由管理员开启。但它的核心形态从六月起就没变过：一份写给人看的 Markdown，模型按需读取。</p>
+<p>有一份技能的内容让我印象很深，它开头第一句就是&quot;HuggingFace 的所有数据集下载都需要在自助填报页面下载，禁止以各种方式通过对话创建下载任务&quot;。也就是说，Playground 虽然什么都能下，但我们明确告诉它：HuggingFace 的东西请走正规表单。因为表单那条路有专门的生产者，能拿到更准确的文件列表，也有更精细的重试控制。让模型去做通用的事，把专门的事留给专门的代码，这是整个 Playground 里最重要的一条分工。</p>
+<h3 id="合集一个任务拆成几百个">合集：一个任务拆成几百个</h3>
+<p>六月的另一条线是&quot;合集&quot;。HuggingFace 上有一种叫 collection 的组织方式，一个合集里可能有几百个相关的小数据集。用户想一次把整个合集拉下来，但每个数据集有自己的仓库名、自己的文件列表，塞进一个任务里会让生产者的逻辑变得很复杂。</p>
+<p>最后的做法是拆：用户提交一个合集任务，系统为合集里的每个数据集各创建一个子任务，子任务带上一层任务的编号，自己走正常的生产者流程。父任务不下载任何东西，只负责汇总子任务的状态。<code>hf_collection.py</code> 这个文件就是六月写的，之后 ModelScope 的合集也复用了同一套模式。</p>
+<p>拆成子任务之后还带来一个副产品：如果一个合集里某个数据集已经下载过了，子任务的预检会直接把它标成完成，不用再走一遍。</p>
+<h3 id="国内和海外两组机器">国内和海外：两组机器</h3>
+<p>六月还有一批现在很难注意到的改动，处理的是海外网络机器那一侧。</p>
+<p>组里的下载机器分成两组，一组在国内网络，一组在海外网络。HuggingFace 这类站点从国内直连经常不通，必须走海外；而国内一些数据源反过来。所以一个文件任务在入队时就要决定去哪边。</p>
+<p>做法是在 Redis 里多了一套队列和去重集合，对应海外那套消费者；生产者入队时根据来源选边。六月加的是海外网络机器的消费者、批量审计和恢复脚本。这个决定在十一月做调度器时又冒了出来：公平调度必须分别对两套队列各做一遍，而且两边的去重集合结构还不一样。</p>
+<h3 id="数据面板和通知">数据面板和通知</h3>
+<p>六月末尾，两个小功能让这个项目第一次有了&quot;平台&quot;的样子。</p>
+<p>一个是数据面板。任务表里已经有了状态、实验室、类型、时间，顺手做几个聚合查询，就能看到每周下了多少任务、多少文件、多少容量，按实验室和类型的分布，以及每天的趋势。它没什么技术难度，但它是第一个让管理者而不是使用者受益的功能。</p>
+<p>另一个是通知。任务完成、任务失败、审批通过，这些事件需要让人知道。<code>notify.py</code> 做的事情就是往一个群机器人接口发消息。简单，但从此以后&quot;下载完了&quot;不再需要人去盯着看。</p>
+<p><img src="https://drive.404fix.cn/i/pHbwXHmkeQ.webp" alt=""></p>
+<h2 id="三七月和八月先让更多东西能下再让下错了能救">三、七月和八月：先让更多东西能下，再让下错了能救</h2>
+<h3 id="对话变长之后">对话变长之后</h3>
+<p>Playground 上线后没多久就撞上了模型上下文窗口的问题。一个数据集的抓取过程可能有几十轮工具调用，每一轮的结果都是一大段 HTML 或几百条链接，几轮下来上下文就满了，模型开始忘掉用户最初说的是什么。</p>
+<p>七月底的 <code>feat/compaction</code> 分支就是在处理这件事。<code>compaction.py</code> 的文件头把策略写得很清楚：</p>
+<ul>
+<li>系统消息永远完整保留</li>
+<li>用户最初的那条需求永远保留，因为那是长期目标</li>
+<li>最近若干条消息完整保留</li>
+<li>更早的工具调用结果截断到很短</li>
+<li>如果还是超预算，就用一次模型调用把中间的历史总结成一条摘要</li>
+</ul>
+<p>这里有一个容易踩的坑：OpenAI 的协议要求助手的工具调用消息必须紧跟对应的工具结果，不能被拆开。如果压缩的时候从中间一刀切，把工具调用留下了、把结果切掉了，下一次请求就会被拒绝。所以代码在决定&quot;最近保留区&quot;从哪里开始时，会向前对齐到一对完整的调用上。</p>
+<p>这个模块只有两百多行，但它体现了整个 Playground 的一个基调：模型的上下文是一个需要认真管理的稀缺资源，不能指望它自己记住所有事。</p>
+<h3 id="下载器从-gdown-换到-aria2c">下载器：从 gdown 换到 aria2c</h3>
+<p>七月的一个分支叫 <code>feat/downloader</code>，它想解决的是 Playground 那条路上的最后一步。模型已经把链接整理好了，队列里有了任务，但消费者那一侧当时主要处理的是 HuggingFace 的直链，对于 Google Drive 这类需要特殊处理的来源支持得不好。</p>
+<p>七月初的做法是接一个叫 gdown 的工具，专门下 Google Drive 的文件。八月初又把它换成了 aria2c。原因很实际：aria2c 是一个通用的多协议下载器，支持多连接分片、断点续传、限速，而且它不关心文件从哪来。换上它之后，消费者可以用同一套逻辑处理大部分 HTTP 直链，只有少数来源需要专门的适配。</p>
+<p>这也是整个项目里反复出现的一个模式：尽量用通用的组件处理通用的情况，只在必要的地方写专用代码。</p>
+<img src="https://drive.404fix.cn/i/2YHpIAAW8z.webp" width="300">
+<h3 id="百度网盘第一个需要对付的来源">百度网盘：第一个需要&quot;对付&quot;的来源</h3>
+<p>七月底到八月初的 <code>feat/dupan</code> 分支，是第一次面对一个不友好的数据源。</p>
+<p>百度网盘的分享链接不能直接下载，需要先解析出直链；下载有限速；有时候还会弹验证码。组里之前有处理这类站点的工作流，但并没有接到这个平台上。这个分支做的事情，是把网盘的分享链接解析、转存、下载这一整套流程包装成一个新的任务类型 <code>baidu-pan</code>，并写了一个对应的生产者和消费者。</p>
+<p>生产者的输入是一个分享链接，输出是转存之后的文件列表。消费者拿到文件列表后下载。后来十月又加了验证码处理，把 2captcha 这类打码服务接了进来。<br><br>回到六月那张截图：当时模型面对网盘链接只能说&quot;我下不了，请你自己下&quot;。现在同样的页面进来，一份专门的技能会先接管：它识别出这是网盘分享链接，先推荐用户去任务面板选&quot;百度网盘&quot;类型、填上链接自助下载；如果用户明确说&quot;就在对话里帮我下&quot;，模型只需要把带提取码的分享链接原样传进去，服务端的脚本会自动转存、递归列出所有文件、下发到一条专用队列。技能里甚至专门列了一串&quot;严禁&quot;：不许向用户要文件列表，不许问用户能不能打开链接，不许要求先去解析直链——这些全是六月那次对话里模型真实做过的事，现在被明确写成了不合格的做法。</p>
+<p>百度网盘的接入让任务模型发生了一点变化：之前任务的 <code>repo_id</code> 就是一个仓库名，现在多了一个 <code>share_link</code> 字段。这个字段后来又被 Google Drive 和 Google Storage 复用了。</p>
+<h3 id="优先级p0p1p2-和插队">优先级：P0、P1、P2 和插队</h3>
+<p>七月有几个关于优先级的提交。任务队列从一个变成了三个：<code>queue:dwnupd_todo_p0</code>、<code>queue:dwnupd_todo</code>（也就是 P1）、<code>queue:dwnupd_todo_p2</code>。P0 是紧急通道，P1 是默认，P2 是可以慢慢来的。</p>
+<p>光有三个队列还不够。有一种情况是，一个任务已经以 P2 的优先级进了队列，排得很靠后，但用户突然说这个很急。这时不可能让用户重新提交一个任务。所以加了 <code>cutting</code> 这个选项：开了它，任务会被推到目标队列的队头而不是队尾。</p>
+<p>八月又加了 <code>reset_diff</code>。它的背景是消费者有一套去重机制：同一个文件如果之前下载成功过，再遇到就会跳过。这在大多数时候是好事，但如果你明确想重新下载一遍，去重就成了障碍。<code>reset_diff</code> 就是解除这层拦截的开关。</p>
+<p>同期出现的还有 <code>path_filter</code>。有的仓库很大，用户只想要其中某个子目录。让生产者支持按路径前缀过滤文件，就能把一个几万文件的任务缩小到几百个。这个功能后来在 MCP 工具里也暴露了出来，成为创建任务时的一个常用参数。</p>
+<h3 id="modelscope-和-bucket">ModelScope 和 bucket</h3>
+<p>八月新增了两个任务类型。</p>
+<p><code>ms-dataset</code> 和 <code>ms-model</code> 对应 ModelScope，它是国内的一个模型和数据集托管平台。接入它花了不到一周，因为它的 API 和 HuggingFace 很像，生产者的逻辑可以直接照着写，需要处理的差异主要在认证方式和文件地址的拼接上。</p>
+<p><code>hf-bucket</code> 是另一种情况。有的数据集不是以仓库的形式存在的，而是直接放在对象存储的某个前缀下。这类来源没有所谓的&quot;文件列表接口&quot;，只能列举。于是有了一个专门的生产者去列举桶里的对象，把它们变成任务。</p>
+<p>到八月底，支持的任务类型已经有八种：HuggingFace 的数据集、模型、合集、桶，ModelScope 的数据集、模型、合集，加上百度网盘和 Playground。每一种都有自己的生产者，但它们共用同一套任务表、同一个消费者、同一套状态机。这是五月那次目录整理带来的好处：加一种来源，只需要写一个生产者和一段注册信息。</p>
+<h3 id="开始为出错之后写代码">开始为&quot;出错之后&quot;写代码</h3>
+<p>七月和八月有一批提交，标题里带着 transaction、lock、split slow func 这样的词。它们不对应任何新功能，但标志着项目的重心开始转移。</p>
+<p><code>transaction</code> 是因为发现有些操作需要要么全做要么全不做。比如创建一个合集的父任务和几百个子任务，如果中途失败了，数据库里会留下一个没有子任务的父任务，看起来像是一个永远不会开始的任务。把这些写入放进一个事务，就不会出现这种半成品。</p>
+<p><code>lock</code> 是因为巡检 agent 每分钟跑一次，有时上一次还没跑完下一次就起来了，两个进程同时对一个任务操作，状态就被改乱了。加一把 Redis 锁，同一时间只允许一个巡检在跑。</p>
+<p>这类代码不写也不影响功能演示，但它们决定了一个系统能不能被放心地交给别人用。到八月为止，这个项目已经处理了几百个真实任务，出错的方式比我预想的多得多。写功能的时候觉得自己是架构师，修 bug 的时候才发现自己是个 BUG 仔。</p>
+<p><img src="https://drive.404fix.cn/i/ZjIq9XQ6WG.webp" alt=""></p>
+<h3 id="队列的另一面去重失败集合和心跳">队列的另一面：去重、失败集合和心跳</h3>
+<p>讲这么多队列的事，有必要停下来把 Redis 里到底有什么说清楚，因为后面很多功能都建立在它上面。</p>
+<p>每一类下载来源在 Redis 里有一套完整的配置，文档里叫&quot;队列族&quot;。一个队列族包含五样东西：待下载的队列、下载成功的集合、下载失败的集合、正在重试的记录，以及它所在的 Redis 实例。到十一月一共有七个队列族：默认的 HuggingFace 和 ModelScope、紧急的 P0、慢速的 P2、重试、通用网页抓取、百度网盘和 Google Drive。</p>
+<p>成功集合是去重的基础。消费者每下载成功一个文件，就把这个文件的身份写进成功集合。生产者下次枚举到同一个文件时，会先查一下这个集合，已经有了就不再入队。这套机制让&quot;同一个数据集被提交两次&quot;不会真的下载两遍，也是 <code>reset_diff</code> 这个开关要解除的东西。</p>
+<p>失败集合记录的是下载失败的文件，以及失败的原因。恢复脚本的工作就是从这里出发：按数据集、按错误类型筛选出值得重试的文件，把它们重新放回队列，同时从失败集合里删掉。</p>
+<p>心跳是消费者写的。每个消费者进程会定期更新自己的心跳，并记录当前正在处理的文件。这样从外面就能看出哪些消费者还活着、哪些已经失联但还有文件显示&quot;正在处理&quot;。十一月加的 MCP 诊断工具里有一个专门查这个，它能把消费者分成活着、失联和未知三类，并且只对失联的那些做清理。</p>
+<p>为什么要把这些讲得这么细？因为 MCP 文档里有一句警告让我印象很深：&ldquo;选错队列族等于操作了别的业务线的数据。&ldquo;七个队列族的结构完全一样，但它们对应的是完全不同的数据。一个恢复工具如果默认操作错了队列族，就会把别的来源的失败文件重新推一遍。所以后来所有涉及队列的工具，都要求调用方先通过另一个工具列出队列族，再明确指定要用哪一个。</p>
+<p><img src="https://drive.404fix.cn/i/8exEjtWIfM.webp" alt=""></p>
+<h2 id="四九月和十月功能够多了该收拾一下了">四、九月和十月：功能够多了，该收拾一下了</h2>
+<h3 id="改名">改名</h3>
+<p>九月二十一日有一个提交叫&quot;rename the project&rdquo;。项目从 crawler-dl 正式变成了 crawler-dl-agent。改名本身只改了几处配置，但它是一个信号：八月结束时，这个项目已经有八种任务类型、一个聊天入口、一个 MCP 服务、一个数据面板，它不再是&quot;一个会调度下载的填报页面&quot;了。</p>
+<h3 id="界面重做">界面重做</h3>
+<p>九月的 <code>upgrade/ui</code> 分支把前端组件库升级到了 shadcn 的新版本，顺手统一了按钮对齐和间距。这类事情在技术上没什么可说的，但它反映了一个变化：用户里不再只有算法同学，还有实验室的负责人和管理者，他们对&quot;看起来靠不靠谱&quot;很敏感。</p>
+<h3 id="token-的第一次集中管理">Token 的第一次集中管理</h3>
+<p>整个九月和十月，最反复的一件事是 HuggingFace 的访问令牌。</p>
+<p>HuggingFace 上有一些数据集是需要申请才能下载的，申请通过后你的账号会得到一个访问令牌，下载时必须带上。五月的时候，生产者脚本里写死了一个组里共用的令牌。到了九月，这个令牌开始不够用：有的数据集只对某些账号开放，共用令牌下不了；令牌偶尔会被撤销，一撤销所有人的下载都停。</p>
+<p>九月二十三号的提交是&quot;consul 配置 hf_token&rdquo;，把令牌从代码里挪到了配置中心，生产者启动时去读取。第二天又有一个提交叫&quot;multi token&quot;，支持配置多个令牌。</p>
+<p>从今天的角度看，这只是中间一步。令牌集中存放意味着谁都能用它下任何东西，出了问题也查不到是谁的额度被用掉了。十二月的时候，这件事被彻底改成了&quot;谁的任务谁提交令牌&quot;。但九月这一步是必要的：它至少让令牌不再是一份写在代码里的常量。</p>
+<h3 id="重复下载和权限报错">重复下载和权限报错</h3>
+<p>九月中旬有两个修复值得记一下。</p>
+<p>一个是&quot;修复 url 重复&quot;。同一个数据集被不同的人提交了多次，或者同一个人提交了两次，消费者会把同一个文件下载两遍。修复的方式是在生产者枚举文件之后、入队之前做一次去重。</p>
+<p>另一个是&quot;修复无权限下载未报错问题&quot;。当一个令牌没有权限访问某个仓库时，生产者不会报错，而是安静地枚举出零个文件，任务显示&quot;完成&quot;，但 OSS 上什么都没有。这类问题比报错更可怕，因为它看起来是成功的。修复之后，这种情况下任务会被标成失败，失败原因里写明是权限问题。</p>
+<p>这两个修复指向同一个方向：系统需要能够区分&quot;没有东西要下&quot;和&quot;有东西但没下成&quot;。</p>
+<img src="https://drive.404fix.cn/i/mPzO07tNX5.webp" width="260">
+<h3 id="新的实验室">新的实验室</h3>
+<p>十月新增了两个实验室：世界地图实验室和语音与声学实验室。每加一个实验室，需要改的地方是配置里的编号、中文名和 OSS 根目录的映射。</p>
+<p>这件事本身很小，但它让一个之前被忽略的问题浮现出来：实验室多了之后，不同实验室的下载量差别很大，而队列是全局的。一个实验室提交一个几百万文件的合集，其他实验室的小任务就要排在后面等好几天。十月的时候解决方式还是人工：谁急了就来找我，我用刚加的 <code>cutting</code> 把他的任务插到队头。这个问题一直拖到十一月才被认真处理。</p>
+<h3 id="谷歌系和腾讯微盘">谷歌系和腾讯微盘</h3>
+<p>十月是接入新来源最密集的一个月。</p>
+<p>Google Drive 在十月中接入。它的麻烦之处在于分享链接有两种，一种是公开的，任何人都能看；另一种是受限的，需要授权。第一版只支持公开链接，十一月又加了受限链接的解析。紧接着月底加了 OAuth 2.0 的客户端令牌刷新，让受限链接的下载不会因为令牌过期而中断。</p>
+<p>Google Storage 也在十月接入，输入是一个 <code>gs://</code> 开头的地址。和 HuggingFace 不同，这类来源在生产时就能数出总共有多少个对象，所以加了一个&quot;生产时计数&quot;的功能，任务一创建就知道预期文件数，不用等下载完才知道。</p>
+<p>腾讯微盘在十月末接入，和百度网盘类似，也需要处理分享链接的解析。</p>
+<p>到十月底，任务类型已经有十一种。</p>
+<h3 id="mcp-换协议">MCP 换协议</h3>
+<p>十月十号的提交&quot;add streamable-http mcp server&quot;，和十月二十六号的&quot;deprecation mcp sse&quot;，记录了 MCP 服务的一次协议迁移。</p>
+<p>五月接 MCP 的时候，远程服务只有 SSE 这一种传输方式。它的缺点是需要一个保持打开的长连接，经过一些反向代理时经常被断开。十月 MCP 的规范里有了 Streamable HTTP，它用普通的 HTTP 请求就能完成工具调用，不需要长连接。迁移之后稳定性好了很多，配置里也从一个 <code>/mcp/sse</code> 地址变成了 <code>/mcp/http</code>。</p>
+<p>同一时期 MCP 工具的数量也在增加。除了五月的那八个，多了任务重置、队列概览、按数据集查看 Redis 状态、列出有失败文件的数据集等。这些工具大多是为了让我自己在排查问题时不用一次次 ssh 上去敲命令。后来它们成了&quot;只读诊断工具链&quot;的基础。</p>
+<h3 id="部署自动化">部署自动化</h3>
+<p>十月十五号出现了 <code>ansible start</code>。在这之前，每次更新代码都要手动登录每台机器拉代码、重启服务。机器少的时候还能忍，到了五台就不行了。</p>
+<p>Ansible 的剧本把&quot;拉代码、安装依赖、重启服务&quot;写成了可重复的步骤。十一月做容器化时，这套剧本被改造成了&quot;拉镜像、重启容器&quot;，但逐台更新、一台健康再下一本的流程是从这时定下来的。</p>
+<h3 id="巡检里的时区">巡检里的时区</h3>
+<p>十月末有一个不起眼的修复，处理的是巡检 agent 里的超时判断。任务表里的时间用的是数据库服务器的时区，巡检脚本从接口拿到的是一个不带时区信息的时间字符串，直接和 UTC 的当前时间相减，差了八个小时。于是有的任务刚启动就被认为已经跑了八小时，触发了不该触发的恢复。</p>
+<p>这种 bug 没有什么技术含量，但它给我上了一课：一台机器上的时间是时间，两台机器上的时间是玄学。十二月的梯度重试里，所有的时间间隔都改成了用数据库的时间来算，就是为了避开这个问题。</p>
+<p><img src="https://drive.404fix.cn/i/zE6i18t8qE.webp" alt=""></p>
+<h3 id="几个让用户少走弯路的小功能">几个让用户少走弯路的小功能</h3>
+<p>九十月还有一些小改动，单个拿出来都不值得写，但放在一起看，是在把用户可能犯的错提前拦住。</p>
+<p>一个是创建任务前的 OSS 预检。有人提交了一个几周前刚下载完的数据集，以前要等生产者跑完、消费者把所有文件都跳过一遍，任务才会显示完成，中间白占了一轮调度。加了预检之后，提交时先去目标目录数一下文件，如果和之前某次成功任务的记录能对上，就直接告诉用户&quot;这个已经下过了&quot;。</p>
+<p>另一个是任务状态的提示弹窗。提交之后页面会弹一个说明，告诉用户接下来会发生什么：任务会先排队，开始下载后状态会变成&quot;下载中&quot;，完成后会收到通知。听起来很多余，但加了之后来问&quot;我的任务怎么还没动&quot;的人明显少了。</p>
+<p>还有一类是关于报错的。九月的&quot;无权限下载未报错&quot;之后，十月又处理了几种类似的情况：ModelScope 的认证失败、Google Drive 的链接格式不对、百度网盘的字节数为零。处理方式都一样，把&quot;安静地什么都没做&quot;变成&quot;明确地告诉用户为什么做不了&quot;。</p>
+<h2 id="五十一月从能用的工具到平台">五、十一月：从&quot;能用的工具&quot;到&quot;平台&quot;</h2>
+<p>十一月有一百一十四个提交，是整个项目最密集的一个月。回头看，这个月做的事情可以分成四条线：把服务装进容器、给队列加一个调度器、给 MCP 加权限、给 Playground 一个真正隔离的执行环境。它们彼此独立，但都是为了让这个系统能被更多人、更放心地使用。</p>
+<p>这是十一月之后的整体样子。和五月相比，多了三样东西：一个把任务按实验室公平分配的调度器，一个给对话执行命令的隔离容器，以及一层&quot;你是谁、能做什么&quot;的权限。</p>
+<div class="highlight"><pre tabindex="0" style="color:#4c4f69;background-color:#eff1f5;-moz-tab-size:2;-o-tab-size:2;tab-size:2;"><code class="language-fallback" data-lang="fallback"><span style="display:flex;"><span>flowchart LR
+</span></span><span style="display:flex;"><span>  U[用户] --&gt; W[网页 / Playground]
+</span></span><span style="display:flex;"><span>  A[代码助手] --&gt;|MCP + 密钥| API
+</span></span><span style="display:flex;"><span>  W --&gt; API[API 容器]
+</span></span><span style="display:flex;"><span>  API --&gt; DB[(MySQL)]
+</span></span><span style="display:flex;"><span>  API --&gt; EX[执行器容器]
+</span></span><span style="display:flex;"><span>  S[Scheduler 容器] --&gt;|巡检 / 审批 / 调度| API
+</span></span><span style="display:flex;"><span>  R[Runner 容器] --&gt; P[生产者]
+</span></span><span style="display:flex;"><span>  P --&gt; LQ[(实验室逻辑队列)]
+</span></span><span style="display:flex;"><span>  LQ --&gt;|ADJUSTOR 按权重搬移| GQ[(全局队列)]
+</span></span><span style="display:flex;"><span>  GQ --&gt; C1[国内网络机器消费者]
+</span></span><span style="display:flex;"><span>  GQ --&gt; C2[海外网络机器消费者]
+</span></span><span style="display:flex;"><span>  C1 --&gt; OSS[(对象存储)]
+</span></span><span style="display:flex;"><span>  C2 --&gt; OSS
+</span></span></code></pre></div><h3 id="容器化为什么不是全部">容器化：为什么不是全部</h3>
+<p>十一月六号开了 <code>feat/docker</code> 分支。当时的状况是：后端部署在几台机器上，每台都要有 Python 环境、装依赖、拉代码，Node 和 pnpm 还得另外装。每次新加一台机器都要从头来一遍。</p>
+<p>容器化是最自然的答案，但有一个问题需要先想清楚：哪些东西进容器，哪些不进。</p>
+<p>消费者的下载量非常大，一个几 TB 的数据集会持续占满一块网卡好几个小时。如果把它放进容器，网络走容器的那一层桥接，磁盘要挂载进来，断点文件和宿主机上的工具链也要处理，每一项都是麻烦。而且消费者已经在一批机器上稳定跑了很久，没有必要为了&quot;整齐&quot;去动它。</p>
+<p>最后的边界是这样的：</p>
+<ul>
+<li>API、Runner、Scheduler 三个服务进容器，共用一个镜像</li>
+<li>消费者继续在宿主机上运行，由 Ansible 管理</li>
+<li>生产者脚本目录以只读方式挂载进 Runner 容器</li>
+<li>镜像在本地构建成多架构的，推到内部的镜像仓库，各节点按自己的架构拉取</li>
+</ul>
+<p>镜像本身也经过了几次调整。Python 依赖用 <code>uv</code> 按 <code>uv.lock</code> 安装，保证每台机器上装的东西完全一致；前端在镜像构建的第一个阶段编译好，再把产物复制进最终镜像；对象存储的命令行工具 <code>mc</code> 是从固定版本的 Go 源码编译的，因为需要它的一些新特性。</p>
+<p>有一个细节折腾了几天：构建时需要访问外网的包仓库和内网的依赖源，两者的网络路径不同。最后的做法是在构建脚本里区分哪些地址走代理、哪些直连。这个问题在前几周又出现了一次，起因是本机的容器网络和公司内网的网段撞了，排查了一圈才发现。</p>
+<p>容器化之后，部署流程变成了这样：本地执行一个脚本，它询问目标架构、版本号、是否更新 latest，然后构建并推送；登录到部署机上执行另一个脚本，它通过 Ansible 让其余各节点拉取镜像，按顺序一台一台地更新，每台健康检查通过才继续下一台。整个过程中不需要在任何一台服务器上编译代码。</p>
+<p>Runner 被替换时的处理也专门考虑过：Compose 配置了停止前的等待时间，让正在执行的生产者有机会保存断点。如果等待超时，任务会被标成&quot;中断&quot;，之后可以通过重试恢复。</p>
+<h3 id="任务管理后台">任务管理后台</h3>
+<h3 id="执行记录和租约让谁在跑变得清楚">执行记录和租约：让&quot;谁在跑&quot;变得清楚</h3>
+<p>容器化带来的一个直接问题是：以前只有一台机器上跑着巡检和 runner，现在有五台。同一个任务不能被两台机器同时启动生产者。</p>
+<p>五月的方式是在巡检脚本外面加一把全局锁，同一时间只允许一个巡检运行。但五台机器上都有 Runner，锁的范围必须更精确。最后的做法分三层。</p>
+<p>第一层在数据库里。Runner 要启动一个任务之前，先调用接口&quot;认领&quot;它。接口在事务里给任务这一行加锁，确认状态还是&quot;待下载&quot;，然后把它改成&quot;下载中&quot;。只有拿到&quot;认领成功&quot;的返回，才会启动生产者。两台机器同时认领，只有一台能成功。</p>
+<p>第二层在 Redis 里。认领成功后，Runner 会为这个任务设置一把执行锁，键是任务类型前缀和仓库名的哈希。锁的有效期很短，Runner 在生产者运行期间不断续租。如果 Runner 所在的容器被替换或者崩溃，续租停止，锁过期，别的节点就可以接手。</p>
+<p>第三层是一张执行记录表。每一次生产者的启动都有一条记录，包含一个运行编号、开始时间、结束时间、状态和输出。任务状态里多了一种&quot;中断&quot;，表示生产者在运行过程中被打断。这时如果重新认领，系统会检查上一次运行是否已经完成了入队，完成了就不再重复启动，而是直接把任务标成下载中。</p>
+<p>这三层加起来的效果是：任何一个时刻，一个任务要么没有生产者在跑，要么只有一个，而且能查到是哪一次运行、在哪台机器上、跑了多久。</p>
+<p>十一月十一号的提交是&quot;新增任务管理后台&quot;。</p>
+<p>在这之前，所有管理操作都是通过 MCP 工具完成的，也就是说只有能调用 MCP 的人才能管理任务。但对于一个实验室负责人来说，打开一个页面看到所有任务、按实验室筛选、编辑某个任务的目标路径，比在对话里让助手去调工具要直观得多。</p>
+<p>后台和公开面板是分开的两套路由。公开面板只展示和提交，后台才有编辑、删除、恢复这些操作。删除按钮被特意从公开面板上拿掉了：删除是一个不可逆的操作，不应该出现在一个任何人都能访问的页面上。后台的删除也是软删除，只隐藏记录，不删 OSS 上的文件，也不停止正在进行的下载。</p>
+<p>后台后来陆续加了审批管理、会话记录查看、队列概览、调度时间线、技能与 MCP 开关、MCP 密钥管理、用户管理，成了现在 <code>/manage</code> 下面的八个页面。</p>
+<h3 id="调度器把插队这件事从人手里拿走">调度器：把&quot;插队&quot;这件事从人手里拿走</h3>
+<p>十月末提到的那个问题——大实验室的大任务堵住整个队列——到十一月已经不能忍了。我每天要做好几次&quot;人工插队&quot;，而且每次插队都是对另一个实验室的不公平。</p>
+<p>十一月十八号开始有一个分支先叫 <code>feat/regler</code>，后来改名成 adjustor。它的目标写在设计文档的第一段：把&quot;实验室公平性&quot;从人工插队中剥离出来，变成可持续运行、可观测的调度过程。</p>
+<p>设计的第一步是改变入队的位置。以前生产者直接把任务推进全局队列，现在 P1 和 P2 的常规任务先推进各自实验室的逻辑队列，比如 <code>queue:dwnupd_todo_lab_{queue:dwnupd_todo}_3</code> 表示多模态实验室的 P1 队列。全局队列还在，但只有调度器往里放。</p>
+<p>这里有一个 Redis 集群的细节。调度器要做的事情是&quot;从实验室队列取出一个，放进全局队列&quot;，这两个操作必须是原子的，否则中途崩溃会丢任务。Redis 有一个 <code>RPOPLPUSH</code> 命令可以原子地完成这件事，但它在集群模式下要求两个键在同一个槽位里。所以实验室队列的名字中间嵌了一段 <code>{queue:dwnupd_todo}</code>，这是 Redis 的哈希标签写法，它强制这个键和全局队列落在同一个槽。</p>
+<p>调度的核心是一个叫&quot;额度&quot;的东西。每个实验室每一轮都获得一份额度，额度等于一个基础数乘以该实验室的权重。调度器按固定的顺序轮询每个实验室，从它的队列里搬任务到全局队列，搬走多少就扣掉多少额度。没搬走的额度会累积到下一轮。如果某个实验室的队列空了，它的额度清零，不会一直攒着。</p>
+<p>这样做的效果是：当所有实验室都有任务时，大家按权重分享带宽；当某个实验室暂时没任务时，其他实验室可以多用一些；而当那个实验室后来又有任务时，它不会因为之前没用而被亏待。</p>
+<p>还有两个参数控制搬移的节奏：低水位和高水位。只有全局队列的长度低于低水位时，调度器才会开始搬；一旦达到高水位，本轮就停止。这保证全局队列里始终有足够的任务让消费者忙，又不会堆积太多。</p>
+<p>搬移的过程中还顺带做了一次过滤。一个任务可能在实验室队列里躺了几天，这期间它可能已经被另一次人工恢复下载成功了。所以任务从实验室队列出来后，先进入一个临时的暂存队列，查一下去重集合，确认它确实没被下载过，再放进全局队列。如果是重复的，直接丢掉，不消耗额度。暂存队列不设过期时间，万一调度器中途崩溃，下一轮会优先处理它，不会丢任务。</p>
+<h3 id="老化不让任何任务被饿死">老化：不让任何任务被饿死</h3>
+<p>公平轮询有一个漏洞：如果一个实验室的任务量特别大，它每轮的额度很快就会被几个大任务用完，后面的小任务就一直轮不到。</p>
+<p>所以加了&quot;老化&quot;。生产者把每个数据集第一次进入实验室队列的时间记下来。如果一个数据集在 P2 队列里等待超过了阈值，调度器会把其中一部分提升到同一个实验室的 P1 队列。但 P1 的任务永远不会被自动提升到 P0——P0 是给真正的紧急情况准备的，只能人工使用。</p>
+<p>设计文档里有一句话我认为是整个调度器的态度：&ldquo;调度器最怕的不是不公平，是没人知道它干了什么。&ldquo;所以每一次搬移、每一次丢弃重复、每一次老化提升，都会写一条记录到数据库的一张事件表里，带上实验室、数据集、搬了多少、扫描了多少、重复了多少、耗时多少、原因是什么。后台有一个页面把这些记录画成时间线。当有人问&quot;我的任务为什么还没开始&quot;时，可以直接看到它在哪个队列里、排了多久、调度器对它做过什么。</p>
+<h3 id="两套云两套队列">两套云，两套队列</h3>
+<p>前面说过下载机器分成国内和海外两组。调度器启动时会为两组机器各跑一套调度，因为它们的队列和去重集合是分开的。两套的实验室权重可以分别配置，因为两边的机器数量不一样。</p>
+<h3 id="调度器上线后的一个取舍">调度器上线后的一个取舍</h3>
+<p>调度器上线后，<code>cutting</code> 这个选项的语义变得更清晰了。它被明确定义为&quot;人工的全局提权&rdquo;，绕过实验室队列直接插到全局队列的队头。P0 也一样。也就是说，系统里保留了一条不经过公平调度的通道，但这条通道只能由人显式使用。</p>
+<p>我一开始想过要不要干脆去掉它，让所有任务都走公平调度。后来还是留下了，因为总会有真正紧急的情况，而一个没有人工干预通道的自动化系统，最终会被绕过——人们会直接在 Redis 里 LPUSH，别问我怎么知道的。</p>
+<p><img src="https://drive.404fix.cn/i/vKrGtFEZzs.webp" alt=""></p>
+<img src="https://drive.404fix.cn/i/BoB8P5TFAH.webp" width="300">
+<h3 id="mcp-开放给所有人之后">MCP 开放给所有人之后</h3>
+<p>到十一月，MCP 服务已经从八个工具长到了三十多个，但它只对我一个人开放，因为鉴权用的就是那个全局的 <code>API_TOKEN</code>，拿到它就意味着拿到一切——可以删除任何任务，可以直接往队列里推任何东西。</p>
+<p>十一月十八号前后的一组提交叫&quot;mcp permission Isolation&rdquo;，处理的就是这件事：怎么让普通用户也能用 MCP，但只能做他们该做的事。</p>
+<p>方案是 Access Key。每个用户可以在任务面板上为自己生成一对密钥，包含一个 Key ID 和一个 Secret。密钥有一个角色，<code>user</code> 或者 <code>admin</code>。请求的时候把这两个值放在两个自定义的请求头里，服务端验证之后，根据角色决定哪些工具可用。</p>
+<p>工具按风险被分成了三类：</p>
+<ul>
+<li>只读：查任务、查队列、查 OSS，没有副作用</li>
+<li>写入安全：创建任务、推送队列，会产生新东西但不破坏已有的</li>
+<li>破坏性：更新任务字段、重置任务、删除任务，会改动或删除生产数据</li>
+</ul>
+<p><code>user</code> 角色可以用全部只读工具和大部分写入安全的工具，一共十八个；<code>admin</code> 可以用全部三十一个。破坏性的工具还要求在参数里显式传 <code>dry_run</code> 或者让用户确认，服务端的说明里也写明了&quot;先查后写、破坏性操作必须先预演&quot;这样的规约，客户端可以据此决定是否需要弹窗让用户确认。</p>
+<p><code>user</code> 的密钥通常绑定一个实验室。这样用户在创建任务时不需要说明实验室和需求人，服务端会从密钥上取。这减少了很多因为传错参数而产生的错误任务。</p>
+<p>生成密钥的过程用了一个四位到六位的数字 PIN 做保护，PIN 的哈希存在 Redis 里，连续错五次会锁五分钟。管理员可以在后台重置 PIN、禁用密钥、查看用量。</p>
+<p>同一时期还加了一组&quot;只读诊断&quot;工具：任务诊断、失败原因聚类、单文件溯源、消费者状态、队列采样。它们的用途是让助手在遇到一个有问题的任务时，先按顺序把这几个工具调一遍，再决定要不要做恢复。因为有些失败是不值得重试的，比如 403 和 401 表示没有权限，重跑多少次都没用；只有超时、连接重置、限流这类问题才值得恢复。</p>
+<p>还有一个重要的约束：标准的网页创建接口不允许创建 <code>playground</code> 类型的任务。这类任务只能通过 Playground 或者 MCP 创建，并且一定进入审批流程。这是为了防止有人绕过审批直接往队列里塞未经确认的链接。</p>
+<h3 id="playground-的执行器">Playground 的执行器</h3>
+<p>到这时为止，Playground 只能&quot;说&quot;和&quot;查&quot;：它能搜索网页、提取链接、创建任务，但不能真正运行一段代码或处理一个文件。比如用户上传了一个 CSV，里面有一列链接，想让 Playground 把它们整理成下载清单，模型只能一条一条地读，几万条根本做不完。</p>
+<p>十一月十七号有一组提交叫&quot;agent executor&quot;，分了三个阶段。它给 Playground 加了一个可以执行命令和操作文件的沙箱。</p>
+<p>执行器是一个独立的常驻容器，部署在一台机器上，各个 API 节点通过内网地址访问它。它的安全设计是整个项目里最认真的部分：</p>
+<ul>
+<li>容器的根文件系统是只读的</li>
+<li>进程以尽可能低的权限运行，去掉了所有不需要的能力，并且禁止通过设置位提升权限</li>
+<li>监督进程以 root 启动，但每条命令降权到一个独立的数字用户 ID，这个 ID 是按会话分配的，所以不同会话之间互相看不到对方的文件</li>
+<li>不挂载业务的源码、配置文件、凭据、生产者目录和 Docker 的套接字</li>
+<li>每条命令有自己的进程组，命令结束、超时或被取消后，这个会话用户的所有子进程都会被清理，包括那些自己跑到后台去的</li>
+</ul>
+<p>会话的工作区用会话编号的哈希命名，而不是直接用编号。同一个浏览器继续同一个对话时会复用这个目录；换了浏览器或者清了 Cookie，就需要重新初始化，旧文件还在但找不到了。</p>
+<p>有了执行器之后，六月那个&quot;模型逐条搬运链接&quot;的问题被彻底解决了。新的流程是让模型把链接写进工作区里的一个文件，然后调用一个工具，由执行器在文件上解析、去重、校验，生成一份清单，最后返回一个内容哈希和首尾各十条预览。模型只需要看预览，用户确认后用那个哈希创建任务。几万条链接从头到尾没有一条经过模型的上下文。</p>
+<p>清单本身有几个状态：准备中、就绪、已提交。就绪之后不能再追加链接；创建任务时必须带上同一个内容哈希，防止用户看到的内容和实际提交的内容不一致。</p>
+<h3 id="agent-run让对话可以在后台跑">Agent Run：让对话可以在后台跑</h3>
+<p>执行器带来一个副作用：一条命令可能跑几十分钟，但浏览器不可能一直开着等。</p>
+<p>于是有了&quot;Run&quot;这个概念。一次用户请求对应一个 Run，它有排队、运行中、等待工具、等待用户、成功、失败、取消这几种状态。Run 在 API 进程的后台协程里执行，浏览器的连接只是用来订阅事件的，关掉页面不影响执行，重新打开时按事件游标续上。</p>
+<p>多个 API 节点同时运行时，通过 MySQL 里的租约来认领 Run。一个节点拿到租约后其他节点不会碰它；如果这个节点挂了，租约到期后另一个节点接管，从已保存的检查点继续。</p>
+<p>每一条命令和每一次工具调用都有一个稳定的请求编号，重放时得到的是同一份执行记录。这意味着即使节点切换、消息重发，也不会出现同一个命令被执行两次的情况。</p>
+<p>对于结果未知的写操作——比如命令已经发出去了，但在收到回执之前连接断了——系统的处理是暂停并等待核对，而不是自动重发。</p>
+<h3 id="界面让过程可见">界面：让过程可见</h3>
+<p>Playground 的前端在这几个月里改过很多次，最后稳定下来的形态有几个原则。</p>
+<p>一是&quot;过程可见&quot;。模型的思考内容、每一次工具调用的名称、参数和结果，都以卡片的形式显示在对话里，正在执行的卡片有明确的状态。用户不需要猜助手在干什么。这些过程信息会保存成可以重放的事件，浏览器断线重连后能按顺序恢复显示。</p>
+<p>二是&quot;不另开面板&quot;。有过一段时间，页面底部有一个独立的状态栏显示任务进度，后来发现没人看它，而且它和对话里的卡片信息重复。最后把所有信息都收进了对话本身。</p>
+<p>三是&quot;计划用卡片展示&quot;。模型可以调用一个工具来更新一个最多十二步的计划，每一步有等待、进行中和已完成三种状态。对于复杂的任务，用户能从计划卡片上一眼看到进行到哪了。配套的还有一个&quot;向用户提问&quot;的工具：当模型缺少必要信息时，它会暂停并显示问题，用户在输入框里回答后，同一个 Run 继续执行。</p>
+<p>四是&quot;大结果不要塞进上下文&quot;。一个工具可能返回几万行，直接放进对话里既看不了也让模型分心。所以有一个工具可以按范围读取完整结果的一部分，对话里默认只显示摘要。</p>
+<p>附件是十一月加的。用户可以在输入框左边上传文件，也可以在输入时用 <code>@</code> 引用工作区里的已有文件，方向键选择、回车确认。图片会被处理成一份压缩后的快照保存下来，模型看到的是快照，原文件之后被修改也不影响历史记录。音频同理，超过一定时长的会先经过转录服务。</p>
+<p>这些功能背后有一个共同的考虑：对话是用户和系统之间的唯一界面，所有状态都应该能在对话里找到，而不是散落在别的窗口里。</p>
+<h3 id="scheduler把-cron-变成一个服务">Scheduler：把 cron 变成一个服务</h3>
+<p>五月的巡检 agent 是由 cron 每分钟拉起的。到了十一月，需要定时执行的任务已经有三个：巡检、审批同步、调度器。调度器甚至需要每秒跑一次。继续用 crontab 管理它们有几个问题：每台机器上的 crontab 都是手动配置的，容易不一致；发布新版本后要记得去改 crontab；而且 cron 不关心上一次是否跑完。</p>
+<p>所以有了 Scheduler。它是和 API、Runner 并列的第三个容器服务，内部按间隔或 cron 表达式启动子任务。每个子任务在 Redis 里有一把锁，上一轮没结束就不会开始下一轮；锁会被持续续租，如果 Scheduler 失去了租约，它会停掉本轮启动的进程组。全局还有一把锁，防止有人在两台机器上同时启动 Scheduler。</p>
+<p>旧 cron 的迁移被写进了部署文档：先在原来的机器上注释掉定时条目，等正在跑的那一轮退出，再启动 Scheduler。这类&quot;从旧方式切换到新方式&quot;的步骤，文档里写得比代码还长。</p>
+<h3 id="技能和-mcp-的开关">技能和 MCP 的开关</h3>
+<p>十一月还给管理后台加了一个&quot;技能与 MCP&quot;页面。管理员可以逐个关闭某个技能或某个外部 MCP 服务，关闭后模型就看不到它，已经发出的调用允许完成，但新的调用会被拒绝。</p>
+<p>开关的状态存在 Redis 里，各个 API 节点每两秒读取一次。这样新增节点时不需要同步配置，重启也不会重置。</p>
+<p>技能来源被分为三类：系统内置、自动学习、用户自定义。自动学习产生的技能默认是关闭的，需要验证通过后由管理员手动开启。这个规则和 Playground 的审批、MCP 的 dry_run 是同一个思路：模型产生的东西，要先经过人。</p>
+<h3 id="技能学习从一次成功的对话里长出新手册">技能学习：从一次成功的对话里长出新手册</h3>
+<p>十一月末还加了一个实验性的功能，叫技能学习。</p>
+<p>想法是这样的：一个用户在 Playground 里完成了一个以前没处理过的下载任务，比如某个特定网站的打包方式，模型在这次对话里摸索出了可行的步骤。这次对话的执行记录里保存着每一步的工具调用和结果。那么能不能让模型读一遍这些记录，总结出一份新的技能手册，下次遇到类似情况时直接使用？</p>
+<p>实现上，系统会从一次 Run 的记录里提取证据，交给模型，让它写一份候选的技能说明。提示词里有几条很硬的要求：只提炼已经实际验证过的方法，不把模型的&quot;完成&quot;声明当证据，要区分解析成功、申请已提交、入队和下载完成这几种不同的状态。生成的候选会经过一次敏感信息处理，然后以&quot;学习&quot;来源保存，默认关闭。</p>
+<p>关闭是刻意的。一份自动生成的手册，没有人看过就生效，和让模型直接执行操作没什么区别。它需要经过验证，再由管理员在&quot;技能与 MCP&quot;页面手动开启。同名的新版本会覆盖旧版本，然后重新走一遍验证和开启的流程。</p>
+<p><img src="https://drive.404fix.cn/i/WfYnop67rJ.webp" alt=""></p>
+<h3 id="队列监控">队列监控</h3>
+<p>十一月十三号加了队列监控页面。它展示每个队列的长度、全局的成功和失败总数、正在重试的数量，还能按数据集分组看队列头尾的采样。这个页面上的数据大部分来自已有的 Redis 查询工具，只是第一次把它们集中展示出来。</p>
+<h3 id="排障一份还没实现的设计稿">排障：一份还没实现的设计稿</h3>
+<p>十一月二十四号开了一个叫 <code>feat/troubleshooting</code> 的分支，但这个分支里只有一份文档，标题是&quot;下载排障 Agent 设计方案 v1&quot;，开头写着&quot;状态：设计稿，尚未实施&quot;。</p>
+<p>它想解决的问题是：下载停滞、文件进了失败集合、疑似丢了消息，这些情况现在都要人去看。能不能让系统自己发现异常，指出这一次任务具体涉及哪些文件，给出处置方案，在授权范围内执行，过一段时间再复验？</p>
+<p>文档里最先强调的是三个必须区分的概念：采样没找到不等于消息丢失；队列已接收不等于文件已交付；排障工单结案不等于下载任务一定完成。这三句话每一个都对应着之前踩过的坑。</p>
+<p>它还回头质疑了两个沿用已久的判据。一个是巡检里的&quot;超时&quot;：一个任务跑了很久不一定有问题，它可能只是在正常地下载一个很大的文件。另一个是&quot;OSS 上的文件数够了就标完成&quot;：旧的文件会抵消缺失的文件，放到其他路径下的有效交付又不在计数里。</p>
+<p>设计给出的答案是&quot;对账单位是本次应交付的每一项&quot;，而不是仓库名或者文件总数。每一项都要有稳定的身份、目标路径和校验值。大清单的比对由固定程序分块执行，只把计数、样本和差集摘要交给模型。</p>
+<p>实施被分成了四个阶段：先只读地运行，不改任何状态；再在同一朵云内做有限的自治，先人工批准再逐步放开；然后是精确的补发和复用验收；最后才是跨云和更多来源。</p>
+<p>这份设计稿到现在还没有变成代码，但它的很多原则已经影响了其他部分，比如十二月梯度重试里的时间计算，以及技能学习里&quot;不把模型的完成声明当证据&quot;的要求。</p>
+<h2 id="六十二月平台上有了陌生人">六、十二月：平台上有了陌生人</h2>
+<p>十一月结束时，这个系统的用户早已不再只有我和组里几位同事。但它的身份体系还是五月的那一套：一个全局的 Bearer 令牌，一个管理后台的密码。谁都可以在表单里填任何需求人的名字，任何人知道后台密码就能管理所有任务。</p>
+<p>十二月八号开了 <code>feat/sso</code> 分支，十二月一整月的工作基本都是围绕&quot;你是谁、你能做什么&quot;展开的。</p>
+<h3 id="单点登录和三种角色">单点登录和三种角色</h3>
+<p>接入公司的单点登录之后，每个用户有了确定的身份。身份之上定义了三种角色：普通用户、管理员、高级管理员。</p>
+<p>普通用户可以看页面、提交任务、使用 Playground 和自己的 MCP 密钥，但不能管理别人的任务，也不能翻看别人的会话记录。管理员拥有全部业务管理功能，可以查询和启停用户、分配实验室、查看变更记录。高级管理员比管理员多两项：修改别人的角色，以及授予或撤销普通用户查看数据面板的权限。</p>
+<p>有一处设计上的小心思：关闭单点登录时，系统会退回到原来的后台密码登录方式，方便本地调试。但用户管理功能在任何情况下都要求有单点登录的身份，因为它需要知道&quot;是谁在做这件事&quot;，而一个共享的密码回答不了这个问题。</p>
+<h3 id="实验室绑定">实验室绑定</h3>
+<p>十二月还把&quot;需求实验室&quot;的填写方式改了。以前任何人提交任务时都可以选任何实验室。现在每个用户在第一次成功提交任务时，会被绑定到他所选的实验室，之后这个绑定只有管理员能改。绑定之后，提交任务时实验室一栏是固定的。</p>
+<p>这样做的原因是调度器。十一月的公平调度是以实验室为单位的，如果一个人可以随便选实验室，那么他可以通过把自己的任务标成另一个实验室来绕过调度，或者不小心让一个本该属于文本实验室的任务占用了多模态实验室的额度。</p>
+<p>MCP 的用户密钥也遵循同样的规则，一个密钥通常只绑定一个实验室。如果确实需要操作多个实验室，调用时必须明确说明是哪一个。</p>
+<h3 id="令牌谁的任务谁负责">令牌：谁的任务谁负责</h3>
+<p>前面讲过九月和十月的令牌演进。十二月十一号的提交是&quot;HF/MS 任务 token 必填&quot;，这条线在这里走到了终点。</p>
+<p>从现在起，所有 HuggingFace 和 ModelScope 的任务在提交时都必须带上用户自己的访问令牌。令牌随任务保存在数据库里，生产者和消费者使用这个令牌去下载，合集的子任务继承父任务的令牌，重试时也继续使用最初保存的令牌。提交时服务端会先检查令牌的格式，前缀是否正确、有没有不可见的字符，然后还会去对应的平台验证它是否有效。</p>
+<p>这意味着平台上不再有任何共享的令牌。谁的任务用了谁的额度、谁有权访问哪个仓库，都是清楚的。十二月末的&quot;个人中心&quot;和&quot;我的 TOKEN&quot;功能，让用户可以管理自己用过的令牌，填写过的令牌会在下次提交时自动带出。</p>
+<h3 id="梯度重试">梯度重试</h3>
+<p>十二月十七号加了&quot;梯度时间重试&quot;。它处理的是巡检里一个一直存在的问题。</p>
+<p>以前一个任务被判断为&quot;下载超时&quot;后，巡检会立即触发一次恢复，恢复完再等下一次超时判断。但如果失败的原因是上游限流，那么密集的恢复只会让情况更糟，而且每次恢复都要重新扫描整个数据集的失败文件，很浪费。</p>
+<p>梯度重试把恢复变成了一个有状态的计划。第一次恢复之后，计划进入&quot;正常&quot;阶段，间隔固定；如果一轮恢复下来没有任何文件新失败，间隔不变；如果连续几轮都没有新的失败，说明数据集正在平稳地下载，间隔就可以放长。如果连续三次恢复都没有减少失败数，就进入&quot;每小时&quot;阶段，每小时才试一次。每一轮的状态和下一次的时间都保存在数据库里，重启不会丢失。</p>
+<p>配套的还有一个&quot;一键重试&quot;：管理员在后台可以手动为一个任务开启梯度计划，也可以立即触发一次恢复。</p>
+<p>所有的时间间隔都是用数据库的当前时间来算的，不是用巡检所在机器的时间。这就是十月那个时区问题留下的经验。</p>
+<img src="https://drive.404fix.cn/i/jOK42ap6iv.webp" width="360">
+<h3 id="其他几件小事">其他几件小事</h3>
+<p>十二月还做了一些不显眼但让系统更可靠的事：</p>
+<ul>
+<li><strong>备注只追加不覆盖。</strong> 巡检和恢复脚本往任务备注里写信息时，只会在原有内容后面追加一行新说明，不会把人工填写的备注冲掉，长度超过上限时截断而不是清空。</li>
+<li><strong>手动完成任务时选择是否通知用户。</strong> 管理员有时需要手动把一个任务标成完成，比如文件其实已经在了只是系统没识别出来。现在可以同时通知提需求的人。</li>
+<li><strong>会话记录。</strong> 管理后台可以按用户查看 Playground 的历史对话，用来排查&quot;为什么助手做了这个决定&quot;。</li>
+<li><strong>接口耗时统计。</strong> 对超过一定时间的接口请求记录每个阶段的耗时，其中专门有一项是单点登录的验证耗时，方便判断慢在哪里。</li>
+<li><strong>数据面板授权。</strong> 普通用户默认看不到数据面板，高级管理员可以给特定用户开放。</li>
+<li><strong>MCP 接入配置。</strong> 任务面板上多了一个区域，用户输入自己的 ERP 和 PIN 就能生成 MCP 密钥，不需要再找我。</li>
+<li><strong>首次提交时的实验室分配、用户信息自动填充。</strong> 这些都是为了让新用户第一次使用时少填几个字段。</li>
+</ul>
+<h3 id="几个典型的修复">几个典型的修复</h3>
+<p>十二月有几个修复很能说明这个系统在真实使用中会遇到什么样的问题。</p>
+<p>一个是&quot;目录被计入模型下载文件数&quot;。HuggingFace 的仓库里可以有空目录，生产者枚举的时候把目录也算成了一个条目，于是预期文件数比实际多了一个。消费者下载完所有真正的文件后，OSS 上的数量永远比预期少一，任务就永远不会被标成完成。修复是在枚举时跳过目录。</p>
+<p>另一个是&quot;mc stat 多行 JSON 解析失败导致实际文件数不更新&quot;。对象存储的命令行工具在统计一个目录时，返回的是多行 JSON 而不是一个数组，解析代码按一个整体去读，直接报错，结果任务的实际文件数一直是零。这类问题不会让任务失败，它只是让页面上的数字停在错误的地方，直到有人注意到。</p>
+<p>还有一个是&quot;MS 任务 token 未入库&quot;。ModelScope 的任务在十二月十一号之后要求必须带令牌，但保存任务时漏掉了这个字段，结果任务创建成功，到下载的时候才发现没有令牌可用。</p>
+<p>这三个问题的共同点是：它们都不是&quot;下载本身&quot;出了问题，而是围绕下载的记录、统计和传递出了问题。一个数据集下载系统的大部分 bug，其实都出在这些地方。文件下得好好的，账记错了，这大概也算一种&quot;我下完了，但没完全下完&quot;。</p>
+<p><img src="https://drive.404fix.cn/i/QCutSCvS5Q.webp" alt=""></p>
+<h2 id="七回头看贯穿始终的几个想法">七、回头看：贯穿始终的几个想法</h2>
+<p>前面按时间把事情讲了一遍。最后想把几条散落在各个月份里、但一直没变过的想法单独拎出来说说，因为它们比任何一个具体功能都更能解释这个项目为什么长成现在这样。</p>
+<h3 id="一切状态变更都经过-api">一切状态变更都经过 API</h3>
+<p>从五月起，巡检、助手、恢复脚本、后来的调度器，没有一个直接读写任务表。它们都是 API 的客户端。这多了一层网络调用，也让本机的接口日志有时会刷出几百行重复请求，但它换来的东西很值钱：所有校验逻辑只写一遍，所有状态变更只有一个入口，出问题时只需要看一个地方。</p>
+<p>十一月做 MCP 权限隔离时，这一点体现得最明显。三十多个工具里，没有一个是专门为权限重写的，因为它们调用的都是同一组处理函数，只需要在函数外面加一层&quot;你是谁&quot;的判断。</p>
+<h3 id="不去动已有的东西">不去动已有的东西</h3>
+<p>生产者脚本、消费者、恢复脚本、队列的名字，这些都是组里跑了很久的东西。这个项目从头到尾没有重写它们中的任何一个，而是想各种办法把它们接进来：第一周用正则读日志，后来用结构化的输出，再后来用执行记录表和租约。</p>
+<p>这样做有很多代价。日志格式变一次就要跟着改，恢复脚本一个参数传错就会出问题，国内和海外两边的去重集合结构不同也要分别处理。但如果当初选择重写，这个项目可能到今天还在和消费者的一些边角问题较劲，而不是去处理调度和权限这些更有价值的事。</p>
+<img src="https://drive.404fix.cn/i/9hjHGS60dM.webp" width="260">
+<h3 id="让模型做通用的事让代码做专门的事">让模型做通用的事，让代码做专门的事</h3>
+<p>Playground 的第一版技能里就写着&quot;HuggingFace 的数据集请走表单&quot;。这不是因为模型做不到，而是因为专门的生产者能做得更准、更省。</p>
+<p>同样地，模型从几千条链接里整理出一份清单这件事，最终被交给了执行器上的一个程序，模型只负责看预览和询问用户。技能学习、排障方案里反复出现的&quot;不把模型的完成声明当证据&quot;，也是同一个态度：模型擅长理解意图、做模糊判断、处理没见过的情况；数数、比对、校验这些事交给确定的代码。</p>
+<h3 id="先预演再执行先经过人再产生副作用">先预演，再执行；先经过人，再产生副作用</h3>
+<p>审批表、dry_run 参数、技能的候选状态、排障方案的&quot;先只读运行&quot;——这些机制出现在不同的月份，解决的是不同的问题，但它们都是同一个原则：一个会产生副作用的操作，在真正执行之前应该有一个可以看到它将要做什么的机会。</p>
+<p>这个原则的代价是慢。每次提交 Playground 任务都要等人点一下审批，每次恢复之前都要先跑一遍预演。但和一次错误的删除或者一次重复下载几 TB 数据相比，这点慢是可以接受的。</p>
+<h3 id="把判断依据写下来">把判断依据写下来</h3>
+<p>调度器的事件表、执行记录、接口耗时统计、会话记录、任务备注的追加式写入，这些功能没有一个直接影响下载本身，但它们决定了出问题时能不能回答&quot;当时发生了什么&quot;。</p>
+<p>我一开始并不重视这些。五月的巡检只往标准输出打日志，六月的 Playground 不保存对话。后来一次次被&quot;为什么这个任务失败了&quot;这样的问题问住，才慢慢把记录补上。排障方案里那句&quot;采样没找到不等于消息丢失&quot;，其实就是被这类问题逼出来的一条经验：结论必须有证据，证据必须能被重新查到。</p>
+<h3 id="文档跟着代码走">文档跟着代码走</h3>
+<p>这个项目的 <code>docs/</code> 目录下有两千多行设计文档，其中大部分不是事后补的，而是和代码同一个提交里改的。调度器的算法说明、MCP 的工具矩阵、Playground 的状态流转、部署时切换 cron 的步骤，都是写代码的时候顺手更新的。</p>
+<p>好处是文档没有过时。坏处是有时候写文档的时间比写代码还长，而且文档里会留下一些只有自己看得懂的简写。但整体上，我认为这是这个项目里回报最高的一个习惯，尤其是当一个问题要隔几个月才回头处理的时候。</p>
+<h2 id="八结语">八、结语</h2>
+<p>到十二月三十一号，这个项目有三百七十多个提交、三万多行 Python、一万多行脚本和九千多行前端代码。至于我本人，头发少了一些，脾气好了一些。它支持十一种数据来源，每天在国内和海外两组机器上处理大量下载任务，有网页、对话和 MCP 三种使用方式，部署在几台机器上，通过一条命令滚动更新。</p>
+<p>但它最开始只是我不想让别人再来找我下数据集。</p>
+<p>回头看这八个月，五月写的代码几乎都被改过了，五月的 JSON 文件变成了 MySQL，正则解析变成了结构化输出，cron 变成了 Scheduler，SSE 换成了 Streamable HTTP，共用的令牌变成了每个人自己的。只有几样东西从第一周保留到了今天：任务表里的四个状态数字，&ldquo;给 agent 远程调用&quot;的接口设计，还有那个在未配置时跳过鉴权的开关。</p>
+<p>这个项目里没有用到任何新的技术。FastAPI、React、Redis、MySQL，每一个都是用了很多年的东西。它做的事情是把一件重复的、琐碎的、分散在很多脚本和很多人脑子里的工作，一点一点地变成一个别人可以自己使用的服务。每一步都很小，但每一步都对应着一个具体的不方便。说白了，就是把&quot;烦&quot;这件事，一个一个地解决掉。</p>
+<p>&ldquo;帮我下个数据集&quot;这句话在我们组里现在很少听到了。偶尔还有人这么说，多半是因为对方还不知道有这个平台。这大概是对这类项目最好的评价。</p>
+<p><img src="https://drive.404fix.cn/i/DW50gp8FKi.webp" alt=""></p>
+
+        </div>
+
+        <div class="row middle-xs">
+          <div class="col-xs-12">
+            
+          </div>
+        </div>
+        
+          <div class="row">
+            <div class="col-xs-12">
+              
+            </div>
+          </div>
+
+          
+
+
+
+          
+          
+          <div style="height: 50px;"></div>
+          
+          <div class="post-comments">
+            <div id="disqus_thread"></div>
+<script>
+  window.addEventListener("load", () => {
+    (function() {
+      
+      var d = document,
+        s = d.createElement("script");
+      s.src = "https://Wen.disqus.com/embed.js";
+      s.setAttribute("data-timestamp", +new Date());
+      (d.head || d.body).appendChild(s);
+    })();
+  });
+</script>
+<noscript
+  >Please enable JavaScript to view the
+  <a href="https://disqus.com/?ref_noscript"
+    >comments powered by Disqus.</a
+  ></noscript
+>
+
+          </div>
+          
+        
+
+        <div class="site-footer">
+  
+  
+</div>
+
+      </div>
+    </div>
+  </article>
+
+  
+<script>
+  
+  document.addEventListener("DOMContentLoaded", function() {
+    const disqus = document.getElementById('disqus_thread');
+    if (!disqus) {
+      return;
+    }
+    const observer = new MutationObserver(function(mutations) {
+      mutations.forEach(function(mutation) {
+        const iframes = disqus.getElementsByTagName('iframe');
+        if (iframes.length > 1) {
+          const commentsIframe = iframes[1];
+          while (disqus.firstChild) {
+            disqus.removeChild(disqus.firstChild);
+          }
+          disqus.appendChild(commentsIframe);
+          observer.disconnect();
+        }
+      });
+    });
+    observer.observe(disqus, { childList: true, subtree: true });
+  });
+</script>
+
+  
+
+</body>
+
+</html>

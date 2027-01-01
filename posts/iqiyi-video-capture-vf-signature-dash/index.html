@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="generator" content="Hugo 0.149.0">
+
+  <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="author" content="" />
+  <meta property="og:url" content="https://www.404fix.cn/posts/iqiyi-video-capture-vf-signature-dash/" />
+  <link rel="canonical" href="https://www.404fix.cn/posts/iqiyi-video-capture-vf-signature-dash/" /><link rel="apple-touch-icon" href="/assets/images/favicon.png" />
+  <link rel="icon" href="/assets/images/favicon.png" />
+  <link rel="shortcut" href="/assets/images/favicon.png" /><link
+    rel="alternate"
+    type="application/atom+xml"
+    href="https://www.404fix.cn/index.xml"
+    title="一文破晓"
+  />
+
+  <script type="application/ld+json">
+  {
+      "@context" : "http://schema.org",
+      "@type" : "BlogPosting",
+      "mainEntityOfPage": {
+           "@type": "WebPage",
+           "@id": "https:\/\/www.404fix.cn\/"
+      },
+      "articleSection" : "posts",
+      "name" : "爱奇艺视频采集（vf 签名 \u002b dash 直链）",
+      "headline" : "爱奇艺视频采集（vf 签名 \u002b dash 直链）",
+      "description" : "想把爱奇艺的视频（包括一些会员内容）下载到本地，于是把 PC 网页端的整条播放链路拆了一遍：从接口签名到分片下载，再到权限判定。整体难度不算大，但每一步都有几个\u0026quot;接口能通、事情不成\u0026quot;的坑，这篇把完整的过程和前后因果都记下来。\n0x00 路线选择：为什么是网页端而不是 App 动手前有两条路：\nApp 逆向。爱奇艺的播放器走自研 QTP 网络库（libqtpclient.so），native 层做参数传递，配的是自有的 TLS 栈。光是想在 native 层看到明文请求，就要过反调试、脱壳、hook 动态注册 JNI 这一整套，工程量不小； PC 网页端。浏览器环境，所有请求在 DevTools 里裸奔，JS 就算混淆了也能下断点单步跟。 我们只关心\u0026quot;拿到视频流\u0026quot;这件事本身，不关心它客户端实现，所以直接选网页端。目标定为：不依赖浏览器、纯 HTTP 复现整条下载链路。\n0x01 抓包：先看清接口全貌 打开 DevTools 的 Network 面板按域名过滤，播放一个视频，很快锁定核心接口：\nGET https:\/\/cache.video.iqiyi.com\/dash?tvid=...\u0026amp;bid=600\u0026amp;...\u0026amp;vf=... 响应是一坨很大的 JSON。code=A00000 表示成功，data.program.video[] 数组里是各清晰度的流信息，其中带 m3u8 字段——整个 HLS 播放列表以文本形式内嵌在 JSON 里。这很关键：只要能合法地请求这个接口，就等于拿到全部清晰度的直链，后面只剩拼分片 URL 下载的体力活。\n请求参数有几十个，逐个看过去，按作用归类：\n分类 参数 说明 业务定位 tvid \/ bid \/ src \/ ori \/ pt \/ vt \/ rs … 内容 ID、清晰度编号、渠道来源，网页端固定值 时间 tm 毫秒时间戳 签名 vf \/ authKey 两个 32 位 hex，请求合法性的嫌疑最大 设备指纹 k_uid \/ dfp \/ uid \/ bop 设备维度，bop 是 URL 编码后的 JSON，内含 dfp 杂项 fr_300 \/ fr_500 \/ k_ft1 \/ k_ftx2 … 帧率、特性开关等，看不懂但先保留 两个 32 位 hex（vf、authKey）一看就是签名。但先别急着逆向——先用重放实验摸清每个参数的敏感度，这决定了后面到底要还原多少东西。逆向的成本应该花在必须花的地方。\n",
+      "inLanguage" : "en-US",
+      "author" : "",
+      "creator" : "",
+      "publisher": "",
+      "accountablePerson" : "",
+      "copyrightHolder" : "",
+      "copyrightYear" : "2026",
+      "datePublished": "2026-07-03 00:00:00 \u002b0000 UTC",
+      "dateModified" : "2026-07-03 00:00:00 \u002b0000 UTC",
+      "url" : "https:\/\/www.404fix.cn\/posts\/iqiyi-video-capture-vf-signature-dash\/",
+      "keywords" : [  ]
+  }
+</script>
+<title>爱奇艺视频采集（vf 签名 &#43; dash 直链）</title>
+  <meta property="og:title" content="爱奇艺视频采集（vf 签名 &#43; dash 直链）" />
+  <meta property="og:type" content="article" />
+  <meta
+    property="og:description"
+    content="想把爱奇艺的视频（包括一些会员内容）下载到本地，于是把 PC 网页端的整条播放链路拆了一遍：从接口签名到分片下载，再到权限判定。整体难度不算大，但每一步都有几个&quot;接口能通、事情不成&quot;的坑，这篇把完整的过程和前后因果都记下来。
+0x00 路线选择：为什么是网页端而不是 App 动手前有两条路：
+App 逆向。爱奇艺的播放器走自研 QTP 网络库（libqtpclient.so），native 层做参数传递，配的是自有的 TLS 栈。光是想在 native 层看到明文请求，就要过反调试、脱壳、hook 动态注册 JNI 这一整套，工程量不小； PC 网页端。浏览器环境，所有请求在 DevTools 里裸奔，JS 就算混淆了也能下断点单步跟。 我们只关心&quot;拿到视频流&quot;这件事本身，不关心它客户端实现，所以直接选网页端。目标定为：不依赖浏览器、纯 HTTP 复现整条下载链路。
+0x01 抓包：先看清接口全貌 打开 DevTools 的 Network 面板按域名过滤，播放一个视频，很快锁定核心接口：
+GET https://cache.video.iqiyi.com/dash?tvid=...&amp;bid=600&amp;...&amp;vf=... 响应是一坨很大的 JSON。code=A00000 表示成功，data.program.video[] 数组里是各清晰度的流信息，其中带 m3u8 字段——整个 HLS 播放列表以文本形式内嵌在 JSON 里。这很关键：只要能合法地请求这个接口，就等于拿到全部清晰度的直链，后面只剩拼分片 URL 下载的体力活。
+请求参数有几十个，逐个看过去，按作用归类：
+分类 参数 说明 业务定位 tvid / bid / src / ori / pt / vt / rs … 内容 ID、清晰度编号、渠道来源，网页端固定值 时间 tm 毫秒时间戳 签名 vf / authKey 两个 32 位 hex，请求合法性的嫌疑最大 设备指纹 k_uid / dfp / uid / bop 设备维度，bop 是 URL 编码后的 JSON，内含 dfp 杂项 fr_300 / fr_500 / k_ft1 / k_ftx2 … 帧率、特性开关等，看不懂但先保留 两个 32 位 hex（vf、authKey）一看就是签名。但先别急着逆向——先用重放实验摸清每个参数的敏感度，这决定了后面到底要还原多少东西。逆向的成本应该花在必须花的地方。
+"
+  />
+  <meta
+    name="description"
+    content="想把爱奇艺的视频（包括一些会员内容）下载到本地，于是把 PC 网页端的整条播放链路拆了一遍：从接口签名到分片下载，再到权限判定。整体难度不算大，但每一步都有几个&quot;接口能通、事情不成&quot;的坑，这篇把完整的过程和前后因果都记下来。
+0x00 路线选择：为什么是网页端而不是 App 动手前有两条路：
+App 逆向。爱奇艺的播放器走自研 QTP 网络库（libqtpclient.so），native 层做参数传递，配的是自有的 TLS 栈。光是想在 native 层看到明文请求，就要过反调试、脱壳、hook 动态注册 JNI 这一整套，工程量不小； PC 网页端。浏览器环境，所有请求在 DevTools 里裸奔，JS 就算混淆了也能下断点单步跟。 我们只关心&quot;拿到视频流&quot;这件事本身，不关心它客户端实现，所以直接选网页端。目标定为：不依赖浏览器、纯 HTTP 复现整条下载链路。
+0x01 抓包：先看清接口全貌 打开 DevTools 的 Network 面板按域名过滤，播放一个视频，很快锁定核心接口：
+GET https://cache.video.iqiyi.com/dash?tvid=...&amp;bid=600&amp;...&amp;vf=... 响应是一坨很大的 JSON。code=A00000 表示成功，data.program.video[] 数组里是各清晰度的流信息，其中带 m3u8 字段——整个 HLS 播放列表以文本形式内嵌在 JSON 里。这很关键：只要能合法地请求这个接口，就等于拿到全部清晰度的直链，后面只剩拼分片 URL 下载的体力活。
+请求参数有几十个，逐个看过去，按作用归类：
+分类 参数 说明 业务定位 tvid / bid / src / ori / pt / vt / rs … 内容 ID、清晰度编号、渠道来源，网页端固定值 时间 tm 毫秒时间戳 签名 vf / authKey 两个 32 位 hex，请求合法性的嫌疑最大 设备指纹 k_uid / dfp / uid / bop 设备维度，bop 是 URL 编码后的 JSON，内含 dfp 杂项 fr_300 / fr_500 / k_ft1 / k_ftx2 … 帧率、特性开关等，看不懂但先保留 两个 32 位 hex（vf、authKey）一看就是签名。但先别急着逆向——先用重放实验摸清每个参数的敏感度，这决定了后面到底要还原多少东西。逆向的成本应该花在必须花的地方。
+"
+  />
+  <meta property="og:locale" content="en-us" /><meta property="og:image" content="/assets/images/favicon.png" />
+  
+  
+  <style>:root{--bg-color:#ffffff;--text-color:#000000;--link-color:#000000;--border-color:#482936;--secondary-text:#666666;--code-bg:#f6f8fa;--blockquote-color:#57606a;--blockquote-border:#d0d7de;--disqus-bg:white}[data-theme=dark]{--bg-color:#1a1a1a;--text-color:#e0e0e0;--link-color:#b0b0b0;--border-color:#8b5a7a;--secondary-text:#aaaaaa;--code-bg:#2d2d2d;--blockquote-color:#a0a0a0;--blockquote-border:#404040;--disqus-bg:#1a1a1a}body{font-family:bree serif,sans-serif;-webkit-font-smoothing:antialiased;margin:0 20px;background-color:var(--bg-color);color:var(--text-color)}article{max-width:800px;margin-left:auto;margin-right:auto}a{color:var(--link-color);text-decoration:none}a:hover{font-weight:600;text-decoration:underline}.post-ads{margin:50px 0}.markdown-body{font-size:18px;max-width:100%}.markdown-body a{text-decoration:underline;text-decoration-color:var(--link-color)}.markdown-body blockquote{margin:0;padding:0 1em;color:var(--blockquote-color);border-left:.25em solid var(--blockquote-border)}.markdown-body pre{padding:16px;overflow:auto;border-radius:10px;background-color:var(--code-bg)}.markdown-body code{padding:.2em .4em;font-size:85%;background-color:var(--code-bg);border-radius:6px}.markdown-body pre>code{padding:0;font-size:100%;background-color:var(--code-bg);border:0}.Chinese .markdown-body{line-height:200%}.site-date-catalog{font-size:2rem}.header-title{font-size:2rem;font-weight:700;margin-top:32px;font-family:bungee shade,sans-serif}.header-title a{text-decoration:none}.header-subtitle{color:var(--secondary-text)}.header-items{margin:10px 0}.header-item{margin:0 5px}.header-item-left{margin-left:5px;margin-right:auto}.header-line{width:100%;border-width:2px;border-color:var(--border-color);border-style:solid none none none}.lang-switch{font-weight:600}.theme-toggle{background:0 0;border:none;color:var(--link-color);cursor:pointer;font-weight:600;font-size:inherit;padding:0}.theme-toggle:hover{font-weight:800}#posts-list{min-height:600px}.posts-line{font-size:1.2rem;margin:12px 0}.posts-categories{font-size:.8rem;margin:auto;text-align:center}.posts-category{padding:3px 0;border:var(--text-color)2px solid;border-radius:5px}.site-footer{margin-top:50px}.site-footer-item{margin-right:12px}.post-header{margin-bottom:50px}.post-title{font-size:2rem;font-weight:600}.post-tags{display:inline;font-weight:600;padding:2px 5px;margin-right:6px;border:var(--text-color)2px solid;border-radius:5px}.post-date{font-weight:800;font-style:italic}.post-author{float:right;font-weight:600}.page-content{min-height:60%}.post-content{margin-bottom:50px}.post-content p{hyphens:auto;line-height:1.8;text-justify:ideographic;margin-bottom:1em}.post-content img{max-width:100%;display:block;margin-right:auto;margin-top:6px}.post-content .post-gallery{display:flex;flex-wrap:wrap;gap:6px}.post-content .post-gallery img{margin-right:auto;margin-top:auto;width:calc(50% - 3px)}.related-content{border-width:3px;border-style:solid;border-color:var(--text-color);padding:0 10px;margin-bottom:50px;margin-top:100px}.related-content li{margin:5px 0}.taxonomy-term{font-size:3rem}.gallery-img{text-align:center}.gallery-img span{text-align:center}.gallery-img-desc{font-size:.8em;font-weight:800}#disqus_thread{position:relative}#disqus_thread:after{content:"";display:block;height:55px;width:100%;position:absolute;bottom:0;background:var(--disqus-bg)}@media screen and (max-width:600px){.header-title,.header-subtitle,.header-items{}.posts-line{font-size:16px}.markdown-body{font-size:16px}.post-title{font-size:2rem}.post-content p{letter-spacing:.05em}.post-content .post-gallery img{width:100%}}@media screen and (max-width:48em){.posts-category{display:none}}</style>
+  
+  
+  <style>.container,.container-fluid{margin-right:auto;margin-left:auto}.container-fluid{padding-right:2rem;padding-left:2rem}.row{box-sizing:border-box;display:-webkit-box;display:-ms-flexbox;display:flex;-webkit-box-flex:0;-ms-flex:0 1 auto;flex:initial;-webkit-box-orient:horizontal;-webkit-box-direction:normal;-ms-flex-direction:row;flex-direction:row;-ms-flex-wrap:wrap;flex-wrap:wrap;margin-right:-.5rem;margin-left:-.5rem}.row.reverse{-webkit-box-orient:horizontal;-webkit-box-direction:reverse;-ms-flex-direction:row-reverse;flex-direction:row-reverse}.col.reverse{-webkit-box-orient:vertical;-webkit-box-direction:reverse;-ms-flex-direction:column-reverse;flex-direction:column-reverse}.col-xs,.col-xs-1,.col-xs-10,.col-xs-11,.col-xs-12,.col-xs-2,.col-xs-3,.col-xs-4,.col-xs-5,.col-xs-6,.col-xs-7,.col-xs-8,.col-xs-9,.col-xs-offset-0,.col-xs-offset-1,.col-xs-offset-10,.col-xs-offset-11,.col-xs-offset-12,.col-xs-offset-2,.col-xs-offset-3,.col-xs-offset-4,.col-xs-offset-5,.col-xs-offset-6,.col-xs-offset-7,.col-xs-offset-8,.col-xs-offset-9{box-sizing:border-box;-webkit-box-flex:0;-ms-flex:0 0 auto;flex:none;padding-right:.5rem;padding-left:.5rem}.col-xs{-webkit-box-flex:1;-ms-flex-positive:1;flex-grow:1;-ms-flex-preferred-size:0;flex-basis:0;max-width:100%}.col-xs-1{-ms-flex-preferred-size:8.33333333%;flex-basis:8.33333333%;max-width:8.33333333%}.col-xs-2{-ms-flex-preferred-size:16.66666667%;flex-basis:16.66666667%;max-width:16.66666667%}.col-xs-3{-ms-flex-preferred-size:25%;flex-basis:25%;max-width:25%}.col-xs-4{-ms-flex-preferred-size:33.33333333%;flex-basis:33.33333333%;max-width:33.33333333%}.col-xs-5{-ms-flex-preferred-size:41.66666667%;flex-basis:41.66666667%;max-width:41.66666667%}.col-xs-6{-ms-flex-preferred-size:50%;flex-basis:50%;max-width:50%}.col-xs-7{-ms-flex-preferred-size:58.33333333%;flex-basis:58.33333333%;max-width:58.33333333%}.col-xs-8{-ms-flex-preferred-size:66.66666667%;flex-basis:66.66666667%;max-width:66.66666667%}.col-xs-9{-ms-flex-preferred-size:75%;flex-basis:75%;max-width:75%}.col-xs-10{-ms-flex-preferred-size:83.33333333%;flex-basis:83.33333333%;max-width:83.33333333%}.col-xs-11{-ms-flex-preferred-size:91.66666667%;flex-basis:91.66666667%;max-width:91.66666667%}.col-xs-12{-ms-flex-preferred-size:100%;flex-basis:100%;max-width:100%}.col-xs-offset-0{margin-left:0}.col-xs-offset-1{margin-left:8.33333333%}.col-xs-offset-2{margin-left:16.66666667%}.col-xs-offset-3{margin-left:25%}.col-xs-offset-4{margin-left:33.33333333%}.col-xs-offset-5{margin-left:41.66666667%}.col-xs-offset-6{margin-left:50%}.col-xs-offset-7{margin-left:58.33333333%}.col-xs-offset-8{margin-left:66.66666667%}.col-xs-offset-9{margin-left:75%}.col-xs-offset-10{margin-left:83.33333333%}.col-xs-offset-11{margin-left:91.66666667%}.start-xs{-webkit-box-pack:start;-ms-flex-pack:start;justify-content:flex-start;text-align:start}.center-xs{-webkit-box-pack:center;-ms-flex-pack:center;justify-content:center;text-align:center}.end-xs{-webkit-box-pack:end;-ms-flex-pack:end;justify-content:flex-end;text-align:end}.top-xs{-webkit-box-align:start;-ms-flex-align:start;align-items:flex-start}.middle-xs{-webkit-box-align:center;-ms-flex-align:center;align-items:center}.bottom-xs{-webkit-box-align:end;-ms-flex-align:end;align-items:flex-end}.around-xs{-ms-flex-pack:distribute;justify-content:space-around}.between-xs{-webkit-box-pack:justify;-ms-flex-pack:justify;justify-content:space-between}.first-xs{-webkit-box-ordinal-group:0;-ms-flex-order:-1;order:-1}.last-xs{-webkit-box-ordinal-group:2;-ms-flex-order:1;order:1}@media only screen and (min-width:48em){.container{width:49rem}.col-sm,.col-sm-1,.col-sm-10,.col-sm-11,.col-sm-12,.col-sm-2,.col-sm-3,.col-sm-4,.col-sm-5,.col-sm-6,.col-sm-7,.col-sm-8,.col-sm-9,.col-sm-offset-0,.col-sm-offset-1,.col-sm-offset-10,.col-sm-offset-11,.col-sm-offset-12,.col-sm-offset-2,.col-sm-offset-3,.col-sm-offset-4,.col-sm-offset-5,.col-sm-offset-6,.col-sm-offset-7,.col-sm-offset-8,.col-sm-offset-9{box-sizing:border-box;-webkit-box-flex:0;-ms-flex:0 0 auto;flex:none;padding-right:.5rem;padding-left:.5rem}.col-sm{-webkit-box-flex:1;-ms-flex-positive:1;flex-grow:1;-ms-flex-preferred-size:0;flex-basis:0;max-width:100%}.col-sm-1{-ms-flex-preferred-size:8.33333333%;flex-basis:8.33333333%;max-width:8.33333333%}.col-sm-2{-ms-flex-preferred-size:16.66666667%;flex-basis:16.66666667%;max-width:16.66666667%}.col-sm-3{-ms-flex-preferred-size:25%;flex-basis:25%;max-width:25%}.col-sm-4{-ms-flex-preferred-size:33.33333333%;flex-basis:33.33333333%;max-width:33.33333333%}.col-sm-5{-ms-flex-preferred-size:41.66666667%;flex-basis:41.66666667%;max-width:41.66666667%}.col-sm-6{-ms-flex-preferred-size:50%;flex-basis:50%;max-width:50%}.col-sm-7{-ms-flex-preferred-size:58.33333333%;flex-basis:58.33333333%;max-width:58.33333333%}.col-sm-8{-ms-flex-preferred-size:66.66666667%;flex-basis:66.66666667%;max-width:66.66666667%}.col-sm-9{-ms-flex-preferred-size:75%;flex-basis:75%;max-width:75%}.col-sm-10{-ms-flex-preferred-size:83.33333333%;flex-basis:83.33333333%;max-width:83.33333333%}.col-sm-11{-ms-flex-preferred-size:91.66666667%;flex-basis:91.66666667%;max-width:91.66666667%}.col-sm-12{-ms-flex-preferred-size:100%;flex-basis:100%;max-width:100%}.col-sm-offset-0{margin-left:0}.col-sm-offset-1{margin-left:8.33333333%}.col-sm-offset-2{margin-left:16.66666667%}.col-sm-offset-3{margin-left:25%}.col-sm-offset-4{margin-left:33.33333333%}.col-sm-offset-5{margin-left:41.66666667%}.col-sm-offset-6{margin-left:50%}.col-sm-offset-7{margin-left:58.33333333%}.col-sm-offset-8{margin-left:66.66666667%}.col-sm-offset-9{margin-left:75%}.col-sm-offset-10{margin-left:83.33333333%}.col-sm-offset-11{margin-left:91.66666667%}.start-sm{-webkit-box-pack:start;-ms-flex-pack:start;justify-content:flex-start;text-align:start}.center-sm{-webkit-box-pack:center;-ms-flex-pack:center;justify-content:center;text-align:center}.end-sm{-webkit-box-pack:end;-ms-flex-pack:end;justify-content:flex-end;text-align:end}.top-sm{-webkit-box-align:start;-ms-flex-align:start;align-items:flex-start}.middle-sm{-webkit-box-align:center;-ms-flex-align:center;align-items:center}.bottom-sm{-webkit-box-align:end;-ms-flex-align:end;align-items:flex-end}.around-sm{-ms-flex-pack:distribute;justify-content:space-around}.between-sm{-webkit-box-pack:justify;-ms-flex-pack:justify;justify-content:space-between}.first-sm{-webkit-box-ordinal-group:0;-ms-flex-order:-1;order:-1}.last-sm{-webkit-box-ordinal-group:2;-ms-flex-order:1;order:1}}@media only screen and (min-width:64em){.container{width:65rem}.col-md,.col-md-1,.col-md-10,.col-md-11,.col-md-12,.col-md-2,.col-md-3,.col-md-4,.col-md-5,.col-md-6,.col-md-7,.col-md-8,.col-md-9,.col-md-offset-0,.col-md-offset-1,.col-md-offset-10,.col-md-offset-11,.col-md-offset-12,.col-md-offset-2,.col-md-offset-3,.col-md-offset-4,.col-md-offset-5,.col-md-offset-6,.col-md-offset-7,.col-md-offset-8,.col-md-offset-9{box-sizing:border-box;-webkit-box-flex:0;-ms-flex:0 0 auto;flex:none;padding-right:.5rem;padding-left:.5rem}.col-md{-webkit-box-flex:1;-ms-flex-positive:1;flex-grow:1;-ms-flex-preferred-size:0;flex-basis:0;max-width:100%}.col-md-1{-ms-flex-preferred-size:8.33333333%;flex-basis:8.33333333%;max-width:8.33333333%}.col-md-2{-ms-flex-preferred-size:16.66666667%;flex-basis:16.66666667%;max-width:16.66666667%}.col-md-3{-ms-flex-preferred-size:25%;flex-basis:25%;max-width:25%}.col-md-4{-ms-flex-preferred-size:33.33333333%;flex-basis:33.33333333%;max-width:33.33333333%}.col-md-5{-ms-flex-preferred-size:41.66666667%;flex-basis:41.66666667%;max-width:41.66666667%}.col-md-6{-ms-flex-preferred-size:50%;flex-basis:50%;max-width:50%}.col-md-7{-ms-flex-preferred-size:58.33333333%;flex-basis:58.33333333%;max-width:58.33333333%}.col-md-8{-ms-flex-preferred-size:66.66666667%;flex-basis:66.66666667%;max-width:66.66666667%}.col-md-9{-ms-flex-preferred-size:75%;flex-basis:75%;max-width:75%}.col-md-10{-ms-flex-preferred-size:83.33333333%;flex-basis:83.33333333%;max-width:83.33333333%}.col-md-11{-ms-flex-preferred-size:91.66666667%;flex-basis:91.66666667%;max-width:91.66666667%}.col-md-12{-ms-flex-preferred-size:100%;flex-basis:100%;max-width:100%}.col-md-offset-0{margin-left:0}.col-md-offset-1{margin-left:8.33333333%}.col-md-offset-2{margin-left:16.66666667%}.col-md-offset-3{margin-left:25%}.col-md-offset-4{margin-left:33.33333333%}.col-md-offset-5{margin-left:41.66666667%}.col-md-offset-6{margin-left:50%}.col-md-offset-7{margin-left:58.33333333%}.col-md-offset-8{margin-left:66.66666667%}.col-md-offset-9{margin-left:75%}.col-md-offset-10{margin-left:83.33333333%}.col-md-offset-11{margin-left:91.66666667%}.start-md{-webkit-box-pack:start;-ms-flex-pack:start;justify-content:flex-start;text-align:start}.center-md{-webkit-box-pack:center;-ms-flex-pack:center;justify-content:center;text-align:center}.end-md{-webkit-box-pack:end;-ms-flex-pack:end;justify-content:flex-end;text-align:end}.top-md{-webkit-box-align:start;-ms-flex-align:start;align-items:flex-start}.middle-md{-webkit-box-align:center;-ms-flex-align:center;align-items:center}.bottom-md{-webkit-box-align:end;-ms-flex-align:end;align-items:flex-end}.around-md{-ms-flex-pack:distribute;justify-content:space-around}.between-md{-webkit-box-pack:justify;-ms-flex-pack:justify;justify-content:space-between}.first-md{-webkit-box-ordinal-group:0;-ms-flex-order:-1;order:-1}.last-md{-webkit-box-ordinal-group:2;-ms-flex-order:1;order:1}}@media only screen and (min-width:75em){.container{width:76rem}.col-lg,.col-lg-1,.col-lg-10,.col-lg-11,.col-lg-12,.col-lg-2,.col-lg-3,.col-lg-4,.col-lg-5,.col-lg-6,.col-lg-7,.col-lg-8,.col-lg-9,.col-lg-offset-0,.col-lg-offset-1,.col-lg-offset-10,.col-lg-offset-11,.col-lg-offset-12,.col-lg-offset-2,.col-lg-offset-3,.col-lg-offset-4,.col-lg-offset-5,.col-lg-offset-6,.col-lg-offset-7,.col-lg-offset-8,.col-lg-offset-9{box-sizing:border-box;-webkit-box-flex:0;-ms-flex:0 0 auto;flex:none;padding-right:.5rem;padding-left:.5rem}.col-lg{-webkit-box-flex:1;-ms-flex-positive:1;flex-grow:1;-ms-flex-preferred-size:0;flex-basis:0;max-width:100%}.col-lg-1{-ms-flex-preferred-size:8.33333333%;flex-basis:8.33333333%;max-width:8.33333333%}.col-lg-2{-ms-flex-preferred-size:16.66666667%;flex-basis:16.66666667%;max-width:16.66666667%}.col-lg-3{-ms-flex-preferred-size:25%;flex-basis:25%;max-width:25%}.col-lg-4{-ms-flex-preferred-size:33.33333333%;flex-basis:33.33333333%;max-width:33.33333333%}.col-lg-5{-ms-flex-preferred-size:41.66666667%;flex-basis:41.66666667%;max-width:41.66666667%}.col-lg-6{-ms-flex-preferred-size:50%;flex-basis:50%;max-width:50%}.col-lg-7{-ms-flex-preferred-size:58.33333333%;flex-basis:58.33333333%;max-width:58.33333333%}.col-lg-8{-ms-flex-preferred-size:66.66666667%;flex-basis:66.66666667%;max-width:66.66666667%}.col-lg-9{-ms-flex-preferred-size:75%;flex-basis:75%;max-width:75%}.col-lg-10{-ms-flex-preferred-size:83.33333333%;flex-basis:83.33333333%;max-width:83.33333333%}.col-lg-11{-ms-flex-preferred-size:91.66666667%;flex-basis:91.66666667%;max-width:91.66666667%}.col-lg-12{-ms-flex-preferred-size:100%;flex-basis:100%;max-width:100%}.col-lg-offset-0{margin-left:0}.col-lg-offset-1{margin-left:8.33333333%}.col-lg-offset-2{margin-left:16.66666667%}.col-lg-offset-3{margin-left:25%}.col-lg-offset-4{margin-left:33.33333333%}.col-lg-offset-5{margin-left:41.66666667%}.col-lg-offset-6{margin-left:50%}.col-lg-offset-7{margin-left:58.33333333%}.col-lg-offset-8{margin-left:66.66666667%}.col-lg-offset-9{margin-left:75%}.col-lg-offset-10{margin-left:83.33333333%}.col-lg-offset-11{margin-left:91.66666667%}.start-lg{-webkit-box-pack:start;-ms-flex-pack:start;justify-content:flex-start;text-align:start}.center-lg{-webkit-box-pack:center;-ms-flex-pack:center;justify-content:center;text-align:center}.end-lg{-webkit-box-pack:end;-ms-flex-pack:end;justify-content:flex-end;text-align:end}.top-lg{-webkit-box-align:start;-ms-flex-align:start;align-items:flex-start}.middle-lg{-webkit-box-align:center;-ms-flex-align:center;align-items:center}.bottom-lg{-webkit-box-align:end;-ms-flex-align:end;align-items:flex-end}.around-lg{-ms-flex-pack:distribute;justify-content:space-around}.between-lg{-webkit-box-pack:justify;-ms-flex-pack:justify;justify-content:space-between}.first-lg{-webkit-box-ordinal-group:0;-ms-flex-order:-1;order:-1}.last-lg{-webkit-box-ordinal-group:2;-ms-flex-order:1;order:1}}</style>
+  
+  <link
+    rel="stylesheet"
+    href="/assets/css/code.css"
+  /> <link href="/index.xml" rel="alternate" type="application/rss+xml" title="一文破晓">
+  
+  <link rel="preconnect" href="https://fonts.gstatic.com" />
+  <link
+    href="https://fonts.googleapis.com/css?family=Bree+Serif|Bungee+Shade"
+    rel="stylesheet"
+  />
+  
+  
+
+  
+  <script data-cfasync="false">
+    (function() {
+      const themeKey = 'theme';
+      const themes = { light: 'light', dark: 'dark', system: 'system' };
+
+      function getSystemTheme() {
+        return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      }
+      function getStoredTheme() {
+        return localStorage.getItem(themeKey);
+      }
+      function getCurrentTheme() {
+        const stored = getStoredTheme();
+        if (stored && stored !== themes.system) {
+          return stored;
+        }
+        return getSystemTheme();
+      }
+      function setTheme(theme) {
+        const root = document.documentElement;
+        if (theme === themes.system) {
+          theme = getSystemTheme();
+        }
+        if (theme === themes.dark) {
+          root.setAttribute('data-theme', 'dark');
+        } else {
+          root.removeAttribute('data-theme');
+        }
+        updateToggleButton(theme);
+      }
+      function updateToggleButton(theme) {
+        const button = document.getElementById('theme-toggle');
+        if (button) {
+          button.textContent = theme === 'dark' ? '☀️' : '🌙';
+        }
+      }
+      function ensureButtonUpdated() {
+        updateToggleButton(getCurrentTheme());
+      }
+      function initTheme() {
+        const stored = getStoredTheme();
+        let theme;
+        if (stored) {
+          theme = stored === themes.system ? getSystemTheme() : stored;
+          setTheme(stored);
+        } else {
+          
+          theme = getSystemTheme();
+          setTheme(themes.system);
+        }
+      }
+      function toggleTheme() { 
+        const current = getStoredTheme() || themes.system;
+        let next;
+        if (current === themes.system) {
+          next = getSystemTheme() === 'dark' ? themes.light : themes.dark;
+        } else if (current === themes.dark) {
+          next = themes.light;
+        } else {
+          next = themes.dark;
+        }
+        localStorage.setItem(themeKey, next);
+        setTheme(next);
+      }
+
+      
+      window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function(e) {
+        const stored = getStoredTheme();
+        if (!stored || stored === themes.system) {
+          setTheme(themes.system);
+        }
+      });
+
+      
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', ensureButtonUpdated);
+      } else {
+        
+        ensureButtonUpdated();
+      }
+
+      
+      window.toggleTheme = toggleTheme;
+
+      
+      initTheme();
+    })();
+  </script>
+  
+  
+  <script async src="https://www.googletagmanager.com/gtag/js?id=UA-xxx"></script><script src="/assets/js/code.js"></script>
+</head>
+
+
+<body>
+  <article class="post " id="article">
+    <div class="row">
+      <div class="col-xs-12">
+        <div class="site-header">
+          
+<header>
+  <div class="header-title">
+    <a href="/"
+      >Wen</a
+    >
+  </div>
+  <div class="header-subtitle"></div>
+</header>
+<div class="row end-md header-items">
+  <div class="header-item-left">
+    <button id="theme-toggle" onclick="toggleTheme()" class="theme-toggle">
+      🌙
+    </button>
+  </div>
+
+  
+  <div class="header-item">
+    <a href="/travel" target="_blank">Travel</a>
+  </div>
+  
+  <div class="header-item">
+    <a href="/about" target="_blank">About</a>
+  </div>
+  
+  <div class="header-item">
+    <a href="https://github.com/ThinkerWen/" target="_blank">Github</a>
+  </div>
+  
+  <div class="header-item">
+    <a href="https://www.hive-net.cn/" target="_blank">Me</a>
+  </div>
+  
+</div>
+<div class="row">
+   
+</div>
+<div class="header-line"></div>
+
+        </div>
+        <header class="post-header">
+          <h1 class="post-title">爱奇艺视频采集（vf 签名 &#43; dash 直链）</h1>
+          
+          <div class="row post-desc">
+            <div class="col-xs-6">
+              
+              <time class="post-date" datetime="2026-07-03 00:00:00 UTC">
+                03 Jul 2026
+              </time>
+              
+            </div>
+            <div class="col-xs-6">
+              
+            </div>
+          </div>
+          
+        </header>
+
+        <div class="post-content markdown-body">
+          
+          <p>想把爱奇艺的视频（包括一些会员内容）下载到本地，于是把 PC 网页端的整条播放链路拆了一遍：从接口签名到分片下载，再到权限判定。整体难度不算大，但每一步都有几个&quot;接口能通、事情不成&quot;的坑，这篇把完整的过程和前后因果都记下来。</p>
+<h2 id="0x00-路线选择为什么是网页端而不是-app">0x00 路线选择：为什么是网页端而不是 App</h2>
+<p>动手前有两条路：</p>
+<ol>
+<li><strong>App 逆向</strong>。爱奇艺的播放器走自研 QTP 网络库（<code>libqtpclient.so</code>），native 层做参数传递，配的是自有的 TLS 栈。光是想在 native 层看到明文请求，就要过反调试、脱壳、hook 动态注册 JNI 这一整套，工程量不小；</li>
+<li><strong>PC 网页端</strong>。浏览器环境，所有请求在 DevTools 里裸奔，JS 就算混淆了也能下断点单步跟。</li>
+</ol>
+<p>我们只关心&quot;拿到视频流&quot;这件事本身，不关心它客户端实现，所以直接选网页端。目标定为：<strong>不依赖浏览器、纯 HTTP 复现整条下载链路</strong>。</p>
+<h2 id="0x01-抓包先看清接口全貌">0x01 抓包：先看清接口全貌</h2>
+<p>打开 DevTools 的 Network 面板按域名过滤，播放一个视频，很快锁定核心接口：</p>
+<div class="highlight"><pre tabindex="0" style="color:#4c4f69;background-color:#eff1f5;-moz-tab-size:2;-o-tab-size:2;tab-size:2;"><code class="language-fallback" data-lang="fallback"><span style="display:flex;"><span>GET https://cache.video.iqiyi.com/dash?tvid=...&amp;bid=600&amp;...&amp;vf=...
+</span></span></code></pre></div><p>响应是一坨很大的 JSON。<code>code=A00000</code> 表示成功，<code>data.program.video[]</code> 数组里是各清晰度的流信息，其中带 <code>m3u8</code> 字段——<strong>整个 HLS 播放列表以文本形式内嵌在 JSON 里</strong>。这很关键：只要能合法地请求这个接口，就等于拿到全部清晰度的直链，后面只剩拼分片 URL 下载的体力活。</p>
+<img src="https://drive.404fix.cn/i/pcOxtnzaqT.webp" width="600">
+<p>请求参数有几十个，逐个看过去，按作用归类：</p>
+<table>
+  <thead>
+      <tr>
+          <th>分类</th>
+          <th>参数</th>
+          <th>说明</th>
+      </tr>
+  </thead>
+  <tbody>
+      <tr>
+          <td>业务定位</td>
+          <td><code>tvid</code> / <code>bid</code> / <code>src</code> / <code>ori</code> / <code>pt</code> / <code>vt</code> / <code>rs</code> …</td>
+          <td>内容 ID、清晰度编号、渠道来源，网页端固定值</td>
+      </tr>
+      <tr>
+          <td>时间</td>
+          <td><code>tm</code></td>
+          <td>毫秒时间戳</td>
+      </tr>
+      <tr>
+          <td>签名</td>
+          <td><code>vf</code> / <code>authKey</code></td>
+          <td>两个 32 位 hex，请求合法性的嫌疑最大</td>
+      </tr>
+      <tr>
+          <td>设备指纹</td>
+          <td><code>k_uid</code> / <code>dfp</code> / <code>uid</code> / <code>bop</code></td>
+          <td>设备维度，<code>bop</code> 是 URL 编码后的 JSON，内含 dfp</td>
+      </tr>
+      <tr>
+          <td>杂项</td>
+          <td><code>fr_300</code> / <code>fr_500</code> / <code>k_ft1</code> / <code>k_ftx2</code> …</td>
+          <td>帧率、特性开关等，看不懂但先保留</td>
+      </tr>
+  </tbody>
+</table>
+<img src="https://drive.404fix.cn/i/nWlHw5aXnC.webp" width="600">
+<p>两个 32 位 hex（<code>vf</code>、<code>authKey</code>）一看就是签名。但先别急着逆向——<strong>先用重放实验摸清每个参数的敏感度</strong>，这决定了后面到底要还原多少东西。逆向的成本应该花在必须花的地方。</p>
+<h2 id="0x02-重放实验参数敏感度摸底">0x02 重放实验：参数敏感度摸底</h2>
+<p>把抓到的完整 URL 原样重放：成功。这说明请求里没有一次性 nonce、没有和会话强绑定的东西，纯算法复现是可行的。然后逐组改参数观察：</p>
+<ul>
+<li><strong>实验一</strong>：改 <code>vf</code> 一个字符 → 网关拒绝。结论：<code>vf</code> 是请求级签名，必须还原算法，没得绕。</li>
+<li><strong>实验二</strong>：把 <code>tm</code> 和 <code>authKey</code> 一起换成更早的抓包样本 → 失败；把整对原样保留 → 一直成功。结论：<code>authKey</code> 与 <code>tvid + tm</code> 绑定且有时效，过期重放不行，但算法本身可推导。</li>
+<li><strong>实验三</strong>：<code>k_uid</code> / <code>dfp</code> / <code>uid</code> 全部换成随机值，重签后再请求 → 成功。结论：<strong>设备指纹参数不参与签名</strong>，只是风控采集维度。</li>
+<li><strong>实验四</strong>：删掉一批看不懂的参数（<code>fr_xxx</code>、<code>k_ftx</code> 等）重签 → 有的能删有的不能。没有收益，保守起见全保留，反正不影响签名。</li>
+</ul>
+<p>到这里问题收敛成两个签名算法：<code>vf</code>（请求合法性）和 <code>authKey</code>（内容 + 时间授权）。<code>authKey</code> 的入参候选只有 <code>tvid</code> 和 <code>tm</code>，搜索空间极小，先从它下手。</p>
+<h2 id="0x03-authkey从样本反推">0x03 authKey：从样本反推</h2>
+<p>32 位 hex，先按 MD5 试。入参就是 <code>tvid</code> 和 <code>tm</code> 的各种排列：<code>md5(tvid+tm)</code>、<code>md5(tm+tvid)</code> 都不对，加上各种盐也不对。最后试到&quot;拼接前置一个固定串&quot;的形态才命中——那个固定串本身还是个 MD5：</p>
+<div class="highlight"><pre tabindex="0" style="color:#4c4f69;background-color:#eff1f5;-moz-tab-size:2;-o-tab-size:2;tab-size:2;"><code class="language-fallback" data-lang="fallback"><span style="display:flex;"><span>authKey = md5( md5(&#34;&#34;) + tm + tvid )
+</span></span></code></pre></div><p><code>md5(&quot;&quot;)</code> 是空串的哈希 <code>d41d8c****</code>。这个写法看起来像早期接口在拼接头部预留了一个&quot;用户票据位&quot;，游客场景固定填空串的哈希（猜测，没去考古）。回 DevTools 里下断点确认，JS 里就是这么拼的，至少免费内容这条公式是稳的。</p>
+<h2 id="0x04-vf定位-js-与算法还原">0x04 vf：定位 JS 与算法还原</h2>
+<p><code>vf</code> 同样是 MD5 形态，但输入未知，靠猜是猜不出来的，得去看播放器 JS。定位方法：</p>
+<ol>
+<li>直接全局搜 <code>vf</code> 命中太多；改成搜 <code>&quot;vf=&quot;</code>，同时给 dash 请求下 <strong>XHR 断点</strong>，断下来之后看调用栈；</li>
+<li>沿调用栈往上翻，找到发请求前拼参数的函数。<code>vf</code> 的赋值在一个小函数里，入参是 path + query 拼好的字符串；</li>
+<li>函数体被混淆过，但结构不复杂：一个三层循环往字符串后面追加 32 个&quot;伪随机&quot;字符，最后对整体做 MD5。</li>
+</ol>
+<img src="https://drive.404fix.cn/i/b6Mz8fVLFo.webp" width="600">
+<p>还原成 Python：</p>
+<div class="highlight"><pre tabindex="0" style="color:#4c4f69;background-color:#eff1f5;-moz-tab-size:2;-o-tab-size:2;tab-size:2;"><code class="language-python" data-lang="python"><span style="display:flex;"><span><span style="color:#8839ef">def</span> <span style="color:#1e66f5">_nv</span>(path: <span style="color:#04a5e5">str</span>) <span style="color:#04a5e5;font-weight:bold">-&gt;</span> <span style="color:#04a5e5">str</span>:
+</span></span><span style="display:flex;"><span>    <span style="color:#40a02b">&#34;&#34;&#34;vf 混淆后缀：32 位固定伪随机表，与入参无关&#34;&#34;&#34;</span>
+</span></span><span style="display:flex;"><span>    result <span style="color:#04a5e5;font-weight:bold">=</span> path
+</span></span><span style="display:flex;"><span>    <span style="color:#8839ef">for</span> t <span style="color:#04a5e5;font-weight:bold">in</span> <span style="color:#04a5e5">range</span>(<span style="color:#fe640b">4</span>):
+</span></span><span style="display:flex;"><span>        <span style="color:#8839ef">for</span> i <span style="color:#04a5e5;font-weight:bold">in</span> <span style="color:#04a5e5">range</span>(<span style="color:#fe640b">2</span>):
+</span></span><span style="display:flex;"><span>            <span style="color:#8839ef">for</span> r <span style="color:#04a5e5;font-weight:bold">in</span> <span style="color:#04a5e5">range</span>(<span style="color:#fe640b">4</span>):
+</span></span><span style="display:flex;"><span>                n <span style="color:#04a5e5;font-weight:bold">=</span> (<span style="color:#fe640b">70</span> <span style="color:#04a5e5;font-weight:bold">*</span> t <span style="color:#04a5e5;font-weight:bold">+</span> <span style="color:#fe640b">677</span> <span style="color:#04a5e5;font-weight:bold">*</span> i <span style="color:#04a5e5;font-weight:bold">+</span> <span style="color:#fe640b">21</span> <span style="color:#04a5e5;font-weight:bold">*</span> r <span style="color:#04a5e5;font-weight:bold">+</span> <span style="color:#fe640b">87</span> <span style="color:#04a5e5;font-weight:bold">*</span> t <span style="color:#04a5e5;font-weight:bold">*</span> i <span style="color:#04a5e5;font-weight:bold">*</span> r <span style="color:#04a5e5;font-weight:bold">+</span> <span style="color:#fe640b">59</span>) <span style="color:#04a5e5;font-weight:bold">%</span> <span style="color:#fe640b">30</span>
+</span></span><span style="display:flex;"><span>                result <span style="color:#04a5e5;font-weight:bold">+=</span> <span style="color:#04a5e5">chr</span>(n <span style="color:#04a5e5;font-weight:bold">+</span> <span style="color:#fe640b">48</span> <span style="color:#8839ef">if</span> n <span style="color:#04a5e5;font-weight:bold">&lt;</span> <span style="color:#fe640b">9</span> <span style="color:#8839ef">else</span> n <span style="color:#04a5e5;font-weight:bold">+</span> <span style="color:#fe640b">88</span>)
+</span></span><span style="display:flex;"><span>    <span style="color:#8839ef">return</span> result
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#8839ef">def</span> <span style="color:#1e66f5">generate_vf</span>(path_and_query: <span style="color:#04a5e5">str</span>) <span style="color:#04a5e5;font-weight:bold">-&gt;</span> <span style="color:#04a5e5">str</span>:
+</span></span><span style="display:flex;"><span>    <span style="color:#8839ef">return</span> md5(_nv(path_and_query))
+</span></span></code></pre></div><p>所谓&quot;伪随机&quot;是固定表：循环变量是常数下标、算式是常数系数，所以这 32 个字符对任何请求都一样——本质上就是个盐，只是长得比较唬人。</p>
+<p>还原过程中踩了两个坑，都是靠&quot;算出来对不上就逐项 diff&quot;逼出来的：</p>
+<ul>
+<li><strong>坑一：vf 不签名它自己</strong>。第一版我把 query 原样（带着抓包里旧的 <code>vf=</code>）拼进去算，怎么都对不上；把旧的 vf 从 query 剔除后再算，立刻一致。回头细看 JS，拼接前确实有一个把 <code>vf</code> 参数过滤掉的步骤。</li>
+<li><strong>坑二：path 前缀特例</strong>。网页播放器某些场景的 dash URL 是 <code>/3ea/42****/dash?...</code> 的形态，path 前面多了一段固定路由。签名时要把这段剥掉再拼。这是播放器的内部约定，没有道理可讲，只能照抄进实现里。</li>
+</ul>
+<p>另外还有个发现：同站的老接口 <code>/vps</code>（<code>cache.video.qiyi.com</code> 域）用的是<strong>另一套</strong> vf 混淆表——双循环 <code>13 * (66*k + 27*j) % 35</code> 的映射。同一网站不同端点算法各写各的，别想当然复用。</p>
+<p>至此本地重签完全通过：随机设备参数 + 实时生成的 <code>tm</code>/<code>authKey</code>/<code>vf</code>，可以脱离浏览器请求任意 tvid 的 dash 接口。</p>
+<h2 id="0x05-设备指纹为什么敢全随机">0x05 设备指纹：为什么敢全随机</h2>
+<p>重放实验已经证明 <code>k_uid</code>/<code>dfp</code>/<code>uid</code> 不参与签名，但还有个疑问：随机造的设备会不会触发风控？实测连续大量请求（每次都换一套随机值：<code>k_uid</code> 是 32 位 hex，<code>dfp</code> 是 <code>a0</code> + 64 位 hex，<code>uid</code> 是 16 位数字）没有任何异常。推测网关只把它们当采集维度，没做跨请求的一致性校验——至少对游客内容是这样。</p>
+<p>这个结论带来一个意外的好处：每次重签在网关眼里都是一台&quot;全新设备&quot;，重试请求天然分散，<strong>软限流都被绕开了</strong>。所以完全不需要维护什么真实设备指纹池。</p>
+<h2 id="0x06-dash-响应清晰度菜单的一个细节">0x06 dash 响应：清晰度菜单的一个细节</h2>
+<p><code>data.program.video[]</code> 每个元素对应一路清晰度（bid 100/200/300/500/600…），带 <code>vsize</code>（体积）、<code>scrsz</code>（分辨率）等元数据。但实测发现一个关键细节：</p>
+<p><strong>只有 <code>bid</code> 参数指定的那一格会带完整的 <code>m3u8</code> 播放列表文本，其余格子都只是带元数据的占位条目。抓包无会员拿到的 bid=500=720p，但实测用 bid=600 能拿到 1080p+ 绕过会员限制。</strong></p>
+<p>也就是说，&ldquo;列出有哪些清晰度&quot;一次请求就够了（元数据全在）；但&quot;下载某一路&quot;要用那个 bid 再请求一次才能拿到它的 m3u8。这个特性决定了两段式的实现：菜单请求一次，选中后按 bid 二次请求。</p>
+<img src="https://drive.404fix.cn/i/QDbjeaODG4.webp" width="600">
+<p>还有一类老内容不走 m3u8，而是 <code>fs[]</code> 数组 + f4v 中转的 legacy 路径：<code>fs[].l</code> 是中转 path，要再过一层中转接口 resolve 成 CDN 直链，最后自己拼 m3u8。逻辑不同但签名体系是同一套。</p>
+<p>m3u8 里就是分片直链，<code>pcw-data</code> 域名，带 <code>qd_k</code> 等签名参数。到这里看起来大功告成——直到真的去下载分片。</p>
+<h2 id="0x07-分片下载区域墙与两步-302">0x07 分片下载：区域墙与两步 302</h2>
+<p>拿着 m3u8 里的分片 URL 直接请求：<strong>403</strong>。这是整条链路里第一个&quot;接口能通、内容拉不到&quot;的坎。排查过程：</p>
+<ol>
+<li>同一个 URL 在浏览器里能加载（国内网络）→ 怀疑和出口 IP 有关；</li>
+<li>用海外 VPS curl 同一个 URL → 403/405，而且<strong>连 302 重定向都没有</strong>；换国内机器 curl → 返回 <code>302</code>，<code>Location</code> 指向另一个域名的 CDN 直链；</li>
+<li>再拿海外 VPS 直接请求那个 CDN 直链 → 能正常下载。</li>
+</ol>
+<img src="https://drive.404fix.cn/i/zH0KcdMCcC.webp" width="600">
+<p>结论浮出水面：<strong>分片中转 URL 的第一步做出口 IP 检测</strong>，只有大陆出口才给 302 放行到 CDN；而 302 之后的 CDN 直链本身<strong>不再检查区域</strong>。也就是说区域限制只存在于第一跳，第二跳是纯签名保护。</p>
+<p>于是下载器要做成双代理分离：IP 检测那一跳走大陆出口代理（可以叫它 geo 代理），CDN 下载那一跳走任意代理或直连。<strong>两步用错代理，是&quot;URL 明明有效却全 403&quot;的最常见原因</strong>——如果只配一个全局代理，海外代理会在第一跳就被掐掉，大陆代理又可能拖慢 CDN 下载。</p>
+<p>工程上还有两个细节：每个分片下载后校验 Content-Length（CDN 偶发截断），写盘走 <code>.part</code> 临时文件 + 原子 rename——只有完整校验通过的分片才会变成&quot;可见&quot;文件，断点续传时就能可靠区分&quot;完整分片&quot;和&quot;半个分片&rdquo;。</p>
+<h2 id="0x08-aes-128一个和-iv-有关的隐蔽坑">0x08 AES-128：一个和 IV 有关的隐蔽坑</h2>
+<p>部分内容的 m3u8 头部带 <code>#EXT-X-KEY:METHOD=AES-128</code>：</p>
+<ul>
+<li>key 按标准走 <code>URI</code> 指向的密钥接口拉取，16 字节；</li>
+<li>IV 大多数情况<strong>不显式给出</strong>，按 HLS 规范等于分片的 media sequence number（大端 16 字节）。</li>
+</ul>
+<p>坑出现在&quot;区间下载&quot;这个功能上：为了只下载某个时间段，我把分片列表过滤成了一个子集，然后解密出来全是乱码。排查了 key 拉取、代理、请求头都没问题，最后才意识到：<strong>过滤之后数组下标变了，而 IV 要的是原始播放列表里的序号</strong>。修复方式是过滤时保留每个分片的原始 index，解密时用它生成 IV。这个坑的隐蔽之处在于全量下载时永远碰不到，一做裁剪就炸。</p>
+<h2 id="0x09-权限判定规则实测">0x09 权限判定：规则实测</h2>
+<p>免费内容打通之后，顺手把内容状态判定也整理了。方法是找各种状态的内容实测请求 dash，diff 响应结构：一部付费电影、一部会员电影、一部免费视频、一个已删除视频、一个私密视频……慢慢就拼出了 <code>st</code> 和 <code>boss_ts</code> 的语义：</p>
+<table>
+  <thead>
+      <tr>
+          <th>条件</th>
+          <th>结论</th>
+      </tr>
+  </thead>
+  <tbody>
+      <tr>
+          <td><code>st ∈ {411, 312, 394}</code> 且 <code>content</code> 为空</td>
+          <td>已删除 / 永久不可用</td>
+      </tr>
+      <tr>
+          <td><code>st=501</code> + <code>bossStatus=2</code>（或无 <code>program</code>）</td>
+          <td>已删除（旧格式，2017 年老片实测）</td>
+      </tr>
+      <tr>
+          <td><code>st=509</code> 且无内容无流</td>
+          <td>私密视频（需要密码）</td>
+      </tr>
+      <tr>
+          <td><code>boss_ts.msg</code> 命中「单片付费 / 需单独购买」文案</td>
+          <td>单片付费，会员也不适用</td>
+      </tr>
+      <tr>
+          <td><code>boss_ts.content.vipMode == &quot;1&quot;</code></td>
+          <td>会员专享</td>
+      </tr>
+      <tr>
+          <td><code>boss_ts.msg</code> 含「不允许试看鉴权失败」</td>
+          <td>会员或付费，接口区分不出来</td>
+      </tr>
+      <tr>
+          <td><code>st=702</code> 且空流</td>
+          <td>会员内容未登录（实测补充）</td>
+      </tr>
+  </tbody>
+</table>
+<p><code>st=702</code> 这条值得单独记一笔：会员电影未登录时 dash 返回 702 + 空流 + <code>ctl.drm</code> 标记，<code>boss_ts</code> 整个是空的。一开始以为是临时失败，重试了半天无果，后来对照官方客户端行为才确认 702 就是&quot;未登录的会员内容&quot;这个终态。<strong>这种不在任何文档里的规则，只能靠实测积累。</strong></p>
+<p>另外 DRM 内容看 <code>ctl.drm</code> 标记：有值意味着仅客户端可播，HLS 链路无解，尽早放弃不浪费时间。</p>
+<h2 id="0x10-会员链路绑定设备号">0x10 会员链路：绑定设备号</h2>
+<p>会员内容的思路还是从浏览器拿：登录后播放一部会员视频，抓 dash 请求，和游客请求 diff——多了 <code>pck</code> / <code>k_uid</code> / <code>uid</code> 三个参数，值来自登录 Cookie：</p>
+<ul>
+<li><code>P00001=****</code> → <code>pck</code>（登录票据）</li>
+<li><code>QC005=****</code> → <code>k_uid</code>（设备）</li>
+<li><code>P00003=****</code> → <code>uid</code>（用户）</li>
+</ul>
+<p>试错记录：一开始只把票据 <code>pck</code> 传进去重签，boss 返回 <code>Q00501</code> 鉴权失败；把三件套齐上 → 直接返回完整流。也就是说这三个参数是<strong>联动校验</strong>的，票据必须和设备、用户对得上。实现上把真实 Cookie 解析成这三项、替换掉随机的设备参数重新签名即可；<code>bop</code> 里的 dfp 如果和登录设备保持一致会更稳。</p>
+<h2 id="0x11-两个工程优化">0x11 两个工程优化</h2>
+<p><strong>清晰度菜单秒开</strong>。利用 0x06 那个&quot;单响应含全部 bid 元数据&quot;的特性：列菜单只发一次请求读元数据，用户选中某一路再用那个 bid 二次请求拿 m3u8。菜单加载 1 秒内。</p>
+<p><strong>抽帧定点取帧</strong>。需求场景是&quot;只要某一秒的画面&quot;，为这一帧下载整部视频太浪费。m3u8 的每个分片前面都有 <code>#EXTINF</code> 时长，按顺序累计就能定位任意时间点落在哪个分片——只下载那一两个分片（约 1~2MB），ffmpeg <code>-ss</code> 到分片内偏移 <code>-frames:v 1</code> 抽一帧，临时视频用完即删。一部 300MB 的 24 分钟视频取一帧，实际流量 1.5MB 左右，<strong>约 1/200</strong>。这里同样要用到 0x08 的结论：裁剪分片时保留原始序号，否则加密流解不开。</p>
+<h2 id="0x12-总结">0x12 总结</h2>
+<p>整条链路最后收敛成这样：</p>
+<div class="highlight"><pre tabindex="0" style="color:#4c4f69;background-color:#eff1f5;-moz-tab-size:2;-o-tab-size:2;tab-size:2;"><code class="language-fallback" data-lang="fallback"><span style="display:flex;"><span>播放页 URL → tvid
+</span></span><span style="display:flex;"><span>  → dash 请求（tm + authKey + 随机设备 + vf 签名）
+</span></span><span style="display:flex;"><span>      ├─ 列菜单：单次响应含全部清晰度元数据
+</span></span><span style="display:flex;"><span>      └─ 下载：按 bid 二次请求 → m3u8
+</span></span><span style="display:flex;"><span>  → 分片两步 302（geo 代理过 IP 检测 → CDN 直链任意出口）
+</span></span><span style="display:flex;"><span>  → 可选 AES-128 解密（IV = 原始分片序号）
+</span></span><span style="display:flex;"><span>  → 拼接 / ffmpeg 封装 mp4
+</span></span></code></pre></div><p>三条可迁移的经验：</p>
+<ol>
+<li><strong>签名逆向之前先做参数敏感度实验</strong>。重放几轮就能把&quot;必须精确 / 可以随机 / 能删 / 不能删&quot;分清楚，避免在不需要逆向的参数上浪费生命；</li>
+<li><strong>签名是签名，风控是风控</strong>。设备指纹不参与签名就说明它是采集维度，随机化反而是最优策略；</li>
+<li><strong>区域限制要拆成两跳看</strong>。很多&quot;403 之谜&quot;其实是第一跳的出口检测，第二跳资源本身不带区域属性，拆开之后代理策略就清晰了。</li>
+</ol>
+<h3 id="附核心签名代码">附：核心签名代码</h3>
+<div class="highlight"><pre tabindex="0" style="color:#4c4f69;background-color:#eff1f5;-moz-tab-size:2;-o-tab-size:2;tab-size:2;"><code class="language-python" data-lang="python"><span style="display:flex;"><span><span style="color:#179299">import</span> <span style="color:#fe640b">hashlib</span>
+</span></span><span style="display:flex;"><span><span style="color:#179299">from</span> <span style="color:#fe640b">urllib.parse</span> <span style="color:#179299">import</span> urlsplit
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>EMPTY_MD5 <span style="color:#04a5e5;font-weight:bold">=</span> hashlib<span style="color:#04a5e5;font-weight:bold">.</span>md5(<span style="color:#d20f39">b</span><span style="color:#40a02b">&#34;&#34;</span>)<span style="color:#04a5e5;font-weight:bold">.</span>hexdigest()
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#8839ef">def</span> <span style="color:#1e66f5">md5</span>(s: <span style="color:#04a5e5">str</span>) <span style="color:#04a5e5;font-weight:bold">-&gt;</span> <span style="color:#04a5e5">str</span>:
+</span></span><span style="display:flex;"><span>    <span style="color:#8839ef">return</span> hashlib<span style="color:#04a5e5;font-weight:bold">.</span>md5(s<span style="color:#04a5e5;font-weight:bold">.</span>encode())<span style="color:#04a5e5;font-weight:bold">.</span>hexdigest()
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#8839ef">def</span> <span style="color:#1e66f5">_nv</span>(path: <span style="color:#04a5e5">str</span>) <span style="color:#04a5e5;font-weight:bold">-&gt;</span> <span style="color:#04a5e5">str</span>:
+</span></span><span style="display:flex;"><span>    <span style="color:#40a02b">&#34;&#34;&#34;vf 混淆后缀：32 位固定伪随机表&#34;&#34;&#34;</span>
+</span></span><span style="display:flex;"><span>    result <span style="color:#04a5e5;font-weight:bold">=</span> path
+</span></span><span style="display:flex;"><span>    <span style="color:#8839ef">for</span> t <span style="color:#04a5e5;font-weight:bold">in</span> <span style="color:#04a5e5">range</span>(<span style="color:#fe640b">4</span>):
+</span></span><span style="display:flex;"><span>        <span style="color:#8839ef">for</span> i <span style="color:#04a5e5;font-weight:bold">in</span> <span style="color:#04a5e5">range</span>(<span style="color:#fe640b">2</span>):
+</span></span><span style="display:flex;"><span>            <span style="color:#8839ef">for</span> r <span style="color:#04a5e5;font-weight:bold">in</span> <span style="color:#04a5e5">range</span>(<span style="color:#fe640b">4</span>):
+</span></span><span style="display:flex;"><span>                n <span style="color:#04a5e5;font-weight:bold">=</span> (<span style="color:#fe640b">70</span> <span style="color:#04a5e5;font-weight:bold">*</span> t <span style="color:#04a5e5;font-weight:bold">+</span> <span style="color:#fe640b">677</span> <span style="color:#04a5e5;font-weight:bold">*</span> i <span style="color:#04a5e5;font-weight:bold">+</span> <span style="color:#fe640b">21</span> <span style="color:#04a5e5;font-weight:bold">*</span> r <span style="color:#04a5e5;font-weight:bold">+</span> <span style="color:#fe640b">87</span> <span style="color:#04a5e5;font-weight:bold">*</span> t <span style="color:#04a5e5;font-weight:bold">*</span> i <span style="color:#04a5e5;font-weight:bold">*</span> r <span style="color:#04a5e5;font-weight:bold">+</span> <span style="color:#fe640b">59</span>) <span style="color:#04a5e5;font-weight:bold">%</span> <span style="color:#fe640b">30</span>
+</span></span><span style="display:flex;"><span>                result <span style="color:#04a5e5;font-weight:bold">+=</span> <span style="color:#04a5e5">chr</span>(n <span style="color:#04a5e5;font-weight:bold">+</span> <span style="color:#fe640b">48</span> <span style="color:#8839ef">if</span> n <span style="color:#04a5e5;font-weight:bold">&lt;</span> <span style="color:#fe640b">9</span> <span style="color:#8839ef">else</span> n <span style="color:#04a5e5;font-weight:bold">+</span> <span style="color:#fe640b">88</span>)
+</span></span><span style="display:flex;"><span>    <span style="color:#8839ef">return</span> result
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#8839ef">def</span> <span style="color:#1e66f5">generate_vf</span>(path_and_query: <span style="color:#04a5e5">str</span>) <span style="color:#04a5e5;font-weight:bold">-&gt;</span> <span style="color:#04a5e5">str</span>:
+</span></span><span style="display:flex;"><span>    <span style="color:#8839ef">return</span> md5(_nv(path_and_query))
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#8839ef">def</span> <span style="color:#1e66f5">generate_auth_key</span>(tvid: <span style="color:#04a5e5">str</span>, tm: <span style="color:#04a5e5">str</span>) <span style="color:#04a5e5;font-weight:bold">-&gt;</span> <span style="color:#04a5e5">str</span>:
+</span></span><span style="display:flex;"><span>    <span style="color:#8839ef">return</span> md5(EMPTY_MD5 <span style="color:#04a5e5;font-weight:bold">+</span> tm <span style="color:#04a5e5;font-weight:bold">+</span> tvid)
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#8839ef">def</span> <span style="color:#1e66f5">sign_dash_url</span>(url: <span style="color:#04a5e5">str</span>) <span style="color:#04a5e5;font-weight:bold">-&gt;</span> <span style="color:#04a5e5">str</span>:
+</span></span><span style="display:flex;"><span>    <span style="color:#40a02b">&#34;&#34;&#34;给 dash URL 追加 vf（query 里已有的 vf 不参与签名）&#34;&#34;&#34;</span>
+</span></span><span style="display:flex;"><span>    parsed <span style="color:#04a5e5;font-weight:bold">=</span> urlsplit(url)
+</span></span><span style="display:flex;"><span>    query <span style="color:#04a5e5;font-weight:bold">=</span> <span style="color:#40a02b">&#34;&amp;&#34;</span><span style="color:#04a5e5;font-weight:bold">.</span>join(p <span style="color:#8839ef">for</span> p <span style="color:#04a5e5;font-weight:bold">in</span> parsed<span style="color:#04a5e5;font-weight:bold">.</span>query<span style="color:#04a5e5;font-weight:bold">.</span>split(<span style="color:#40a02b">&#34;&amp;&#34;</span>) <span style="color:#8839ef">if</span> p <span style="color:#04a5e5;font-weight:bold">and</span> <span style="color:#04a5e5;font-weight:bold">not</span> p<span style="color:#04a5e5;font-weight:bold">.</span>startswith(<span style="color:#40a02b">&#34;vf=&#34;</span>))
+</span></span><span style="display:flex;"><span>    path_and_query <span style="color:#04a5e5;font-weight:bold">=</span> parsed<span style="color:#04a5e5;font-weight:bold">.</span>path <span style="color:#04a5e5;font-weight:bold">+</span> (<span style="color:#40a02b">&#34;?&#34;</span> <span style="color:#04a5e5;font-weight:bold">+</span> query <span style="color:#8839ef">if</span> query <span style="color:#8839ef">else</span> <span style="color:#40a02b">&#34;&#34;</span>)
+</span></span><span style="display:flex;"><span>    <span style="color:#8839ef">return</span> <span style="color:#d20f39">f</span><span style="color:#40a02b">&#34;</span><span style="color:#40a02b">{</span>parsed<span style="color:#04a5e5;font-weight:bold">.</span>scheme<span style="color:#40a02b">}</span><span style="color:#40a02b">://</span><span style="color:#40a02b">{</span>parsed<span style="color:#04a5e5;font-weight:bold">.</span>netloc<span style="color:#40a02b">}{</span>path_and_query<span style="color:#40a02b">}</span><span style="color:#40a02b">&amp;vf=</span><span style="color:#40a02b">{</span>generate_vf(path_and_query)<span style="color:#40a02b">}</span><span style="color:#40a02b">&#34;</span>
+</span></span></code></pre></div><p>实测：<code>tvid=1626****00</code>，本地重签 <code>vf=9a0c****</code> 后重放通过，免费内容可拿到全部清晰度的 m3u8，会员内容按 0x10 的三件套方式同样打通。</p>
+
+        </div>
+
+        <div class="row middle-xs">
+          <div class="col-xs-12">
+            
+          </div>
+        </div>
+        
+          <div class="row">
+            <div class="col-xs-12">
+              
+            </div>
+          </div>
+
+          
+
+
+
+          
+          
+          <div style="height: 50px;"></div>
+          
+          <div class="post-comments">
+            <div id="disqus_thread"></div>
+<script>
+  window.addEventListener("load", () => {
+    (function() {
+      
+      var d = document,
+        s = d.createElement("script");
+      s.src = "https://Wen.disqus.com/embed.js";
+      s.setAttribute("data-timestamp", +new Date());
+      (d.head || d.body).appendChild(s);
+    })();
+  });
+</script>
+<noscript
+  >Please enable JavaScript to view the
+  <a href="https://disqus.com/?ref_noscript"
+    >comments powered by Disqus.</a
+  ></noscript
+>
+
+          </div>
+          
+        
+
+        <div class="site-footer">
+  
+  
+</div>
+
+      </div>
+    </div>
+  </article>
+
+  
+<script>
+  
+  document.addEventListener("DOMContentLoaded", function() {
+    const disqus = document.getElementById('disqus_thread');
+    if (!disqus) {
+      return;
+    }
+    const observer = new MutationObserver(function(mutations) {
+      mutations.forEach(function(mutation) {
+        const iframes = disqus.getElementsByTagName('iframe');
+        if (iframes.length > 1) {
+          const commentsIframe = iframes[1];
+          while (disqus.firstChild) {
+            disqus.removeChild(disqus.firstChild);
+          }
+          disqus.appendChild(commentsIframe);
+          observer.disconnect();
+        }
+      });
+    });
+    observer.observe(disqus, { childList: true, subtree: true });
+  });
+</script>
+
+  
+
+</body>
+
+</html>
