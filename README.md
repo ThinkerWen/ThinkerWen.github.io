@@ -6,7 +6,7 @@
 - 🛰 My WeChat: Rem_wife
 - 🐱 My GitHub: <a href="https://github.com/ThinkerWen/" >ThinkerWen</a>
 - 📸 My Instgram: <a href="https://www.instagram.com/jason.wxw/" >Jason.wxw</a>
-- 🌈 My Tiktok: <a href="https://www.tiktok.com/@friday.wang/" >DesignerWang</a>
+- 🌈 My Tiktok: <a href="https://www.tiktok.com/@geekfans.org/" >DesignerWang</a>
 - 📬 My E-mail: <a href="mailto:wxw126mail@126.com" >wxw126mail@126.com</a>
 - 🌎 My WebSite：[https://www.404fix.cn](https://www.404fix.cn/)
 - ✨ My WeChat official account: 夜寒信息
